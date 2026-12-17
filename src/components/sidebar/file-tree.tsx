@@ -582,7 +582,7 @@ function FolderItem({
 
 
 function buildDuplicatePath(existingPaths: Iterable<string>, path: string): string {
-  const taken = new Set(existingPaths)
+  const taken = existingPaths instanceof Set ? existingPaths : new Set(existingPaths)
   const directory = dirname(path)
   const fileName = basename(path)
   const dotIndex = fileName.lastIndexOf('.')
@@ -734,6 +734,7 @@ function FileItem({
             useUIStore.getState().setImagePreviewPath(path)
           } else {
             selectFile(path)
+            if (window.matchMedia('(max-width: 767px)').matches) useProjectStore.getState().setSidebarOpen(false)
           }
         }}
         onContextMenu={handleContextMenu}
@@ -1167,11 +1168,16 @@ export function FileTree() {
   const handleNewItemSubmit = useCallback(async (name: string) => {
     if (!newItem) return
     const parentPath = newItem.parentPath
+    const path = parentPath === '/' ? `/${name}` : `${parentPath}/${name}`
+    const files = useProjectStore.getState().getCurrentProject()?.files
+    if (files?.some((file) => file.path === path || file.path.startsWith(path + '/'))) {
+      window.alert(`“${name}” already exists. Choose another name.`)
+      return
+    }
     if (newItem.type === 'file') {
-      const filePath = parentPath === '/' ? `/${name}` : `${parentPath}/${name}`
-      await createFile(filePath)
+      await createFile(path)
     } else {
-      const folderPath = parentPath === '/' ? `/${name}` : `${parentPath}/${name}`
+      const folderPath = path
       await createFolder(folderPath)
       // Auto-expand the new folder
       setExpandedFolders((prev) => {
@@ -1194,6 +1200,7 @@ export function FileTree() {
   const ingestFiles = useCallback(async (entries: Array<{ path: string; file: File }>) => {
     // Guard against overlapping ingests (e.g. a second drop mid-import).
     if (importingRef.current) return
+    const targetId = useProjectStore.getState().currentProjectId
     importingRef.current = true
     setImporting(true)
     try {
@@ -1220,11 +1227,33 @@ export function FileTree() {
         }
       }
 
+      const state = useProjectStore.getState()
+      if (!state.hasSelectedProject || state.currentProjectId !== targetId) {
+        window.alert('The project changed during import. Reopen the original project and try again.')
+        return
+      }
+      // Conversion can make two inputs resolve to the same path (e.g. .tex and .typ).
+      const paths = new Set(state.getCurrentProject()?.files.map((file) => file.path))
+      let renamed = 0
+      for (const entry of [...textEntries, ...binaryEntries]) {
+        if (paths.has(entry.path)) {
+          entry.path = buildDuplicatePath(paths, entry.path)
+          renamed++
+        }
+        paths.add(entry.path)
+      }
       if (textEntries.length > 0) {
         await createFilesBatch(textEntries)
       }
       if (binaryEntries.length > 0) {
         await addBinaryFilesBatch(binaryEntries)
+      }
+      if (renamed) {
+        useProjectStore.setState({
+          storageNotice: renamed === 1
+            ? 'Kept both versions. The uploaded file has a new name.'
+            : `Kept both versions of ${renamed} files. The uploads have new names.`,
+        })
       }
       if (latexWarnings.length > 0) {
         console.warn('LaTeX conversion warnings during file ingest:', latexWarnings)
@@ -1239,6 +1268,8 @@ export function FileTree() {
           `Imported with ${latexWarnings.length} LaTeX conversion warning(s):\n\n${preview}${extra}`,
         )
       }
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : 'Could not import files.')
     } finally {
       importingRef.current = false
       setImporting(false)
@@ -1494,6 +1525,19 @@ export function FileTree() {
         </div>
       </div>
 
+      <button
+        className="project-search-button"
+        onClick={() => {
+          if (window.matchMedia('(max-width: 767px)').matches) useProjectStore.getState().setSidebarOpen(false)
+          useUIStore.getState().setCommandSearchOpen(true)
+        }}
+        aria-label="Search project and commands"
+        aria-keyshortcuts="Control+k Meta+k"
+      >
+        <Search aria-hidden size={13} />
+        Search project
+        <kbd>{/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl+K'}</kbd>
+      </button>
       {/* Search + actions row */}
       <div
         {...stylex.props(styles.element38)}
@@ -1515,8 +1559,8 @@ export function FileTree() {
           <Search size={12} style={{ color: 'var(--text-tertiary)', flexShrink: 0 }} />
           <input
             type="text"
-            placeholder="SEARCH FILES..."
-            aria-label="Search files"
+            placeholder="FILTER NAMES"
+            aria-label="Filter filenames"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             {...stylex.props(styles.element40)}

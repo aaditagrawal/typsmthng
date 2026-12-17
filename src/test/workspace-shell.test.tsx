@@ -82,11 +82,13 @@ describe('WorkspaceShell responsive layout', () => {
     expect(screen.getByTestId('panel-group')).toHaveAttribute('data-orientation', 'vertical')
     expect(container.querySelector<HTMLElement>('.workspace-sidebar')?.style.width).toBe('min(85vw, 320px)')
 
+    const editor = screen.getByText('editor')
     act(() => {
       narrow = false
       listeners.forEach((listener) => listener())
     })
     expect(screen.getByTestId('panel-group')).toHaveAttribute('data-orientation', 'horizontal')
+    expect(screen.getByText('editor')).toBe(editor)
   })
 
   it('closes the overlay sidebar via the scrim and after picking a file on narrow screens', () => {

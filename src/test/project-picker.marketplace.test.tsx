@@ -2,17 +2,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { UniverseMarketplacePackage } from '@/lib/universe-registry'
 
-vi.mock('idb-keyval', () => {
-  const store = new Map<string, unknown>()
-  return {
-    createStore: () => 'mock-store',
-    get: vi.fn(async (key: string) => store.get(key)),
-    set: vi.fn(async (key: string, value: unknown) => { store.set(key, value) }),
-    del: vi.fn(async (key: string) => { store.delete(key) }),
-    keys: vi.fn(async () => Array.from(store.keys())),
-  }
-})
-
 const searchUniverseMarketplaceMock = vi.hoisted(() =>
   vi.fn<(query: string) => Promise<UniverseMarketplacePackage[]>>(async () => []),
 )
@@ -67,10 +56,10 @@ describe('ProjectPicker marketplace', () => {
     render(<ProjectPicker onShowGuide={() => {}} />)
     const card = screen.getByRole('button', { name: 'Open project Existing' })
     fireEvent.click(screen.getByTitle('Delete project'))
-    expect(screen.getByText('Click trash again to delete')).toBeInTheDocument()
+    expect(screen.getByText('Confirm with trash or press Esc to cancel')).toBeInTheDocument()
 
     fireEvent.contextMenu(card)
-    expect(screen.queryByText('Click trash again to delete')).not.toBeInTheDocument()
+    expect(screen.queryByText('Confirm with trash or press Esc to cancel')).not.toBeInTheDocument()
     fireEvent.click(screen.getByText('Rename'))
     const input = screen.getByDisplayValue('Existing')
     expect(input).toHaveFocus()
@@ -85,7 +74,17 @@ describe('ProjectPicker marketplace', () => {
 
     fireEvent.click(screen.getByTitle('Delete project'))
     fireEvent.mouseLeave(card)
-    expect(screen.queryByText('Click trash again to delete')).not.toBeInTheDocument()
+    expect(screen.queryByText('Confirm with trash or press Esc to cancel')).not.toBeInTheDocument()
+    expect(useProjectStore.getState().projects).toHaveLength(1)
+  })
+
+  it('disarms deletion on Escape without leaving the project inaccessible', () => {
+    render(<ProjectPicker onShowGuide={() => {}} />)
+    const button = screen.getByRole('button', { name: 'Delete project Existing' })
+    fireEvent.click(button)
+    expect(button).toHaveAccessibleName('Confirm deletion of Existing')
+    fireEvent.keyDown(button, { key: 'Escape' })
+    expect(button).toHaveAccessibleName('Delete project Existing')
     expect(useProjectStore.getState().projects).toHaveLength(1)
   })
 

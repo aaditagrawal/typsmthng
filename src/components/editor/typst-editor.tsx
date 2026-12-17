@@ -30,6 +30,7 @@ import {
 } from '@/lib/editor-zoom'
 
 // Compartments for live reconfiguration
+const historyCompartment = new Compartment()
 const themeCompartment = new Compartment()
 const vimCompartment = new Compartment()
 const lineNumbersCompartment = new Compartment()
@@ -71,14 +72,14 @@ function viewStateKey(projectId: string, path: string): string {
 }
 
 /** Copy CodeMirror's authoritative buffer into the project before persistence. */
-function saveLiveEditorBuffer(view: EditorView | null) {
+function saveLiveEditorBuffer(view: EditorView | null, manual = true) {
   if (!view) return
   const projectStore = useProjectStore.getState()
   const path = projectStore.currentFilePath
   if (path) {
     projectStore.updateFileContent(path, view.state.doc.toString())
   }
-  void projectStore.saveCurrentProject()
+  void projectStore.saveCurrentProject(manual)
 }
 
 export function TypstEditor() {
@@ -231,7 +232,7 @@ export function TypstEditor() {
         lineNumbersCompartment.of(settings.lineNumbers ? lineNumbers() : []),
         highlightActiveLine(),
         highlightActiveLineGutter(),
-        history(),
+        historyCompartment.of(history()),
         bracketMatching(),
         closeBrackets(),
         indentOnInput(),
@@ -307,7 +308,7 @@ export function TypstEditor() {
 
     const view = new EditorView({ state, parent: editorRef.current })
     viewRef.current = view
-    useEditorStore.getState().setEditorView(view)
+    useEditorStore.getState().setEditorView(view, flushPendingProjectSync)
 
     // Restore the last cursor/scroll position for the initial file, if any.
     const displayed = displayedFileRef.current
@@ -480,6 +481,13 @@ export function TypstEditor() {
     displayedFileRef.current = { projectId: currentProjectId, path: currentFilePath }
 
     const currentContent = view.state.doc.toString()
+    // Identical text in different files still has different undo and import context.
+    if (switchingFile) {
+      useEditorStore.setState({ showSaveConfirmation: false })
+      view.dispatch({ effects: historyCompartment.reconfigure([]) })
+      view.dispatch({ effects: historyCompartment.reconfigure(history()) })
+      useCompileStore.getState().clearPreview()
+    }
     if (currentContent !== file.content) {
       // Replace entire document content without polluting undo history.
       suppressDocChangeEffectsRef.current = true
@@ -491,9 +499,10 @@ export function TypstEditor() {
         },
         annotations: [Transaction.addToHistory.of(false)],
       })
-
-      forceCompile(file.content, currentFilePath)
+    } else if (switchingFile) {
+      useEditorStore.setState({ source: file.content, isDirty: false, saveStatus: 'saved' })
     }
+    if (switchingFile || currentContent !== file.content) forceCompile(file.content, currentFilePath)
 
     // A content-search jump wins over the saved cursor for this file.
     const jump = useEditorStore.getState().editorJump
@@ -540,7 +549,7 @@ export function TypstEditor() {
   useEffect(() => {
     const saveBeforeLeaving = () => {
       flushPendingProjectSync()
-      saveLiveEditorBuffer(viewRef.current)
+      saveLiveEditorBuffer(viewRef.current, false)
     }
     const handleVisibilityChange = () => {
       if (document.visibilityState !== 'visible') {

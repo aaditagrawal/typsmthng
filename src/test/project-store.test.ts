@@ -57,6 +57,23 @@ vi.mock('idb-keyval', () => {
   }
 })
 
+// Preserve the controllable per-key delays and quota failures for race tests.
+// The actual read/write transaction is covered with fake-indexeddb separately.
+vi.mock('@/lib/project-transaction', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@/lib/project-transaction')>()
+  return {
+    ...real,
+    commitProject: async (_store: unknown, id: string, expected: string | null,
+      writes: Map<string, unknown>, removals: string[]) => {
+      if (real.revisionOf(mockIdb.__store.get(id) as { revision?: string } | undefined) !== expected) {
+        throw new real.ProjectConflict()
+      }
+      for (const [key, value] of writes) await idbKeyval.set(key, value)
+      for (const key of removals) await idbKeyval.del(key)
+    },
+  }
+})
+
 import { useProjectStore, resetProjectPersistStateForTests } from '@/stores/project-store'
 import * as idbKeyval from 'idb-keyval'
 
@@ -223,6 +240,78 @@ describe('Project Store', () => {
     const project = useProjectStore.getState().getCurrentProject()
     const mainFile = project?.files.find((f) => f.path === '/main.typ')
     expect(mainFile?.content).toBe('new content')
+  })
+
+  it('keeps a stale tab from overwriting another save and forks only after an edit', async () => {
+    const store = useProjectStore.getState()
+    await store.loadProjects()
+    store.selectProject('default')
+    const original = store.getCurrentProject()!
+    const remote = { ...original, revision: 'another-tab', files: [{ ...original.files[0], content: '= Remote' }] }
+    mockIdb.__store.set('default', remote)
+    await store.saveCurrentProject(true)
+    expect(mockIdb.__store.get('default')).toBe(remote)
+    expect(useProjectStore.getState().storageNotice).toContain('Another tab')
+    store.updateFileContent('/main.typ', '= Local')
+    await store.saveCurrentProject(true)
+    const copy = store.getCurrentProject()!
+    expect(copy.id).not.toBe('default')
+    expect(copy.files[0].content).toBe('= Local')
+    expect(mockIdb.__store.get('default')).toBe(remote)
+    expect(mockIdb.__store.has(copy.id)).toBe(true)
+    expect(localStorage.getItem('typsmthng-recovery-journal')).toBeNull()
+    await store.loadProjects()
+    expect(useProjectStore.getState().projects.map((project) => project.files[0].content).sort())
+      .toEqual(['= Local', '= Remote'])
+  })
+
+  it('recovers an older journal separately from the newer version on disk', async () => {
+    const store = useProjectStore.getState()
+    await store.loadProjects()
+    store.selectProject('default')
+    store.updateFileContent('/main.typ', '= Local')
+    const original = store.getCurrentProject()!
+    mockIdb.__store.set('default', { ...original, revision: 'another-tab', files: [{ ...original.files[0], content: '= Remote' }] })
+    await store.loadProjects()
+    const projects = useProjectStore.getState().projects
+    expect(projects.find((p) => p.id === 'default')?.files[0].content).toBe('= Remote')
+    expect(projects.find((p) => p.id !== 'default')?.files[0].content).toBe('= Local')
+  })
+
+  it('opens the recovered draft even when another tab renamed its file before restart', async () => {
+    const store = useProjectStore.getState()
+    await store.loadProjects()
+    store.selectProject('default')
+    store.updateFileContent('/main.typ', '= Published')
+    await store.saveCurrentProject()
+    const { revision } = mockIdb.__store.get('default') as { revision: string }
+    const key = 'typsmthng-recovery-journal'
+    localStorage.setItem(key, JSON.stringify([{
+      projectId: 'default', path: '/main.typ', writer: 'other-tab', revision, content: '= Unfinished',
+    }]))
+    window.dispatchEvent(new StorageEvent('storage', { key }))
+    await store.renameFile('/main.typ', '/deck.typ')
+    await store.loadProjects()
+    await store.loadProjects()
+    const projects = useProjectStore.getState().projects
+    expect(projects).toHaveLength(2)
+    expect(projects.find((p) => p.id === 'default')?.files.map((f) => f.path)).toEqual(['/deck.typ'])
+    const copy = projects.find((p) => p.id !== 'default')!
+    expect(copy.files.find((f) => f.path === copy.mainFile)?.content).toBe('= Unfinished')
+    expect(copy.files.find((f) => f.path === '/deck.typ')?.content).toBe('= Published')
+    expect(localStorage.getItem('typsmthng-recovery-journal')).toBeNull()
+  })
+
+  it('keeps an intentionally blank main file blank and refuses duplicate creation', async () => {
+    const store = useProjectStore.getState()
+    await store.loadProjects()
+    store.selectProject('default')
+    await expect(store.createFile('/main.typ')).rejects.toThrow(/already exists/)
+    expect(store.getCurrentProject()?.files[0].content).toBe(SAMPLE_DOCUMENT)
+    store.updateFileContent('/main.typ', '')
+    await store.saveCurrentProject()
+    await store.loadProjects()
+    expect(useProjectStore.getState().projects[0].files[0].content).toBe('')
   })
 
   it('recovers editor content journaled before a debounced IDB save', async () => {

@@ -1,5 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
-import { useEffect, lazy, Suspense } from 'react'
+import { useEffect, useRef, lazy, Suspense } from 'react'
 import { Loader2 } from 'lucide-react'
 import { useProjectStore } from '@/stores/project-store'
 import { useSettingsStore } from '@/stores/settings-store'
@@ -37,27 +37,32 @@ function FullscreenLoading({ label }: { label: string }) {
 }
 
 export default function App() {
+  const storageNotice = useProjectStore((s) => s.storageNotice)
   const loading = useProjectStore((s) => s.loading)
   const hasSelectedProject = useProjectStore((s) => s.hasSelectedProject)
   const loadProjects = useProjectStore((s) => s.loadProjects)
 
+  const started = useRef(false)
   useEffect(() => {
-    loadProjects()
+    // StrictMode invokes the mount effect twice. Share one recovery pass.
+    if (started.current) return
+    started.current = true
+    void loadProjects()
     useSettingsStore.getState().loadSettings()
   }, [loadProjects])
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 's') {
+      if ((e.metaKey || e.ctrlKey) && e.key === 's' && !e.defaultPrevented && useProjectStore.getState().hasSelectedProject) {
         e.preventDefault()
         const projectStore = useProjectStore.getState()
         const currentPath = projectStore.currentFilePath
         // Single save path (keymap no longer also handles Mod-s). Keep this
         // synchronous — a dynamic import here can lose saves on quick tab close.
-        if (currentPath) {
+        if (currentPath && useEditorStore.getState().editorView) {
           projectStore.updateFileContent(currentPath, useEditorStore.getState().source)
         }
-        void projectStore.saveCurrentProject()
+        void projectStore.saveCurrentProject(true)
       }
       if ((e.metaKey || e.ctrlKey) && e.key === 'j') {
         // The editor keymap binds Mod-j too and marks the event consumed;
@@ -135,6 +140,12 @@ export default function App() {
   return (
     <>
       {content}
+      {storageNotice && (
+        <div className="storage-notice" role="status">
+          <span>{storageNotice}</span>
+          <button onClick={() => useProjectStore.setState({ storageNotice: null })}>Dismiss</button>
+        </div>
+      )}
       {/* Keep the listener mounted while moving between home and workspace. */}
       <UpdateToast />
     </>

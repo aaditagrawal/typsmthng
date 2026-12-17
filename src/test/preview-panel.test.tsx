@@ -143,6 +143,15 @@ describe('PreviewPanel diagnostics and toasts', () => {
     vi.clearAllMocks()
   })
 
+  it('marks retained pages as stale only while the compile has failed', () => {
+    useCompileStore.getState().setSvgResult('<svg/>', new Uint8Array([1]), [{ width: 595, height: 842 }])
+    useCompileStore.setState({ status: 'error' })
+    render(<PreviewPanel />)
+    expect(screen.getByText(/last successful preview/)).toBeInTheDocument()
+    act(() => useCompileStore.getState().setStatus('success'))
+    expect(screen.queryByText(/last successful preview/)).not.toBeInTheDocument()
+  })
+
   it('renders diagnostic rows as keyboard-reachable buttons', () => {
     useCompileStore.getState().setDiagnostics([
       { severity: 'error', path: 'main.typ', range: '3:1', message: 'unexpected token' },

@@ -206,7 +206,15 @@ function ProjectCard({
         onSelect()
       }}
       onFocus={() => onPreloadWorkspace?.()}
+      onBlur={(event) => {
+        if (confirmDelete && !event.currentTarget.contains(event.relatedTarget)) setMode({ status: 'idle' })
+      }}
       onKeyDown={(e) => {
+        if (confirmDelete && e.key === 'Escape') {
+          e.preventDefault()
+          setMode({ status: 'idle' })
+          return
+        }
         if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
           e.preventDefault()
           if (editing) return
@@ -320,6 +328,7 @@ function ProjectCard({
         </div>
         <button
           data-delete-btn
+          aria-label={confirmDelete ? `Confirm deletion of ${project.name}` : `Delete project ${project.name}`}
           onClick={(e) => {
             e.stopPropagation()
             if (confirmDelete) {
@@ -349,8 +358,8 @@ function ProjectCard({
       </div>
 
       {confirmDelete && (
-        <div style={{ marginTop: '6px', fontSize: '10px', color: 'var(--status-error)', letterSpacing: '0.04em' }}>
-          Click trash again to delete
+        <div role="alert" style={{ marginTop: '6px', fontSize: '10px', color: 'var(--status-error)', letterSpacing: '0.04em' }}>
+          Confirm with trash or press Esc to cancel
         </div>
       )}
 

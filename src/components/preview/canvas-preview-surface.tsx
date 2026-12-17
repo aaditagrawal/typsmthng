@@ -105,6 +105,8 @@ function CanvasPreviewPage({
       }}
     >
       <canvas
+        role="img"
+        aria-label={`Preview page ${pageIndex + 1}`}
         ref={canvasRef}
         style={{
           display: 'block',

@@ -2,7 +2,6 @@ import * as stylex from '@stylexjs/stylex'
 import { useRef, useState } from 'react'
 import { Sun, Moon, Monitor, Download, FolderInput, FolderOutput, Loader2, Settings, PanelLeft, PanelLeftClose } from 'lucide-react'
 import { useUIStore } from '@/stores/ui-store'
-import { useEditorStore } from '@/stores/editor-store'
 import { useProjectStore } from '@/stores/project-store'
 import { useSettingsStore } from '@/stores/settings-store'
 import { exportProject, importProject } from '@/lib/project-io'
@@ -31,7 +30,8 @@ export function Toolbar() {
   const sidebarOpen = useProjectStore((s) => s.sidebarOpen)
   const setSidebarOpen = useProjectStore((s) => s.setSidebarOpen)
   const currentFilePath = useProjectStore((s) => s.currentFilePath)
-  const fileName = (currentFilePath && basename(currentFilePath)) || 'main.typ'
+  const fileName = currentFilePath ? basename(currentFilePath) : 'No file open'
+  const projectName = useProjectStore((s) => s.getCurrentProject()?.name)
   const importInputRef = useRef<HTMLInputElement>(null)
   const [importBusy, setImportBusy] = useState(false)
   const [exportBusy, setExportBusy] = useState(false)
@@ -69,14 +69,8 @@ export function Toolbar() {
       <div {...stylex.props(styles.element2)}>
         <button
           {...stylex.props(styles.element3)}
-          onClick={() => {
-            const projectStore = useProjectStore.getState()
-            const currentPath = projectStore.currentFilePath
-            if (currentPath) {
-              projectStore.updateFileContent(currentPath, useEditorStore.getState().source)
-            }
-            projectStore.goHome()
-          }}
+          onClick={() => useProjectStore.getState().goHome()}
+          aria-label="Back to projects"
           title="Back to projects"
           style={{
             width: '24px',
@@ -98,6 +92,7 @@ export function Toolbar() {
         <div style={{ width: '4px' }} />
         <button
           className="toolbar-button"
+          aria-expanded={sidebarOpen}
           title={sidebarOpen ? 'Hide sidebar (Ctrl+\\)' : 'Show sidebar (Ctrl+\\)'}
           onClick={() => setSidebarOpen(!sidebarOpen)}
         >
@@ -117,6 +112,7 @@ export function Toolbar() {
       <div {...stylex.props(styles.element4)}>
         <div
           {...stylex.props(styles.element5)}
+          title={[projectName, currentFilePath].filter(Boolean).join(' — ')}
           style={{
             padding: '4px 12px',
             background: 'var(--bg-elevated)',
@@ -129,7 +125,7 @@ export function Toolbar() {
             textTransform: 'uppercase' as const,
           }}
         >
-          {fileName}
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{fileName}</span>
         </div>
       </div>
 
@@ -188,7 +184,7 @@ export function Toolbar() {
           className="toolbar-button"
           style={{ marginRight: '8px' }}
           title="Download PDF"
-          disabled={pdfBusy}
+          disabled={pdfBusy || !currentFilePath}
           onClick={() => { void handlePdfExport() }}
         >
           {pdfBusy ? <Loader2 size={16} {...stylex.props(styles.element10)} /> : <Download size={16} />}
@@ -220,11 +216,14 @@ const styles = stylex.create({
     "justifyContent": "center"
   },
   "element4": {
+    "minWidth": 0,
+    "overflow": "hidden",
     "display": "flex",
     "flex": "1",
     "justifyContent": "center"
   },
   "element5": {
+    "minWidth": 0,
     "display": "flex",
     "alignItems": "center"
   },

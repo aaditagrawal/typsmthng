@@ -15,7 +15,7 @@ import { CanvasPreviewSurface } from '@/components/preview/canvas-preview-surfac
 import {
   Loader2, AlertCircle, FileText,
   Sparkles, ChevronLeft, ChevronRight,
-  ChevronDown, Scissors,
+  ChevronDown, Scissors, Layers,
 } from 'lucide-react'
 
 const BRUTALIST_FONT = {
@@ -355,10 +355,12 @@ function RenderModeDropdown() {
         }}
         onClick={toggle}
         title="Preview render mode"
+        aria-label={`Preview render mode: ${label}`}
         aria-haspopup="menu"
         aria-expanded={open}
       >
-        <span>{label}</span>
+        <span className="render-mode-name">{label}</span>
+        <Layers className="render-mode-icon" size={14} />
         <ChevronDown size={10} />
       </BrutalistBtn>
 
@@ -474,6 +476,7 @@ function PreviewToolbar({ onNavigate }: { onNavigate?: (page: number) => void })
       <div {...stylex.props(styles.element2)} style={{ gap: '8px', paddingLeft: '8px' }}>
         <button
           onClick={handleCompile}
+          aria-label="Compile"
           className={["preview-compile-button", stylex.props(styles.element3).className].join(' ')}
           style={{
             height: '28px',
@@ -489,10 +492,11 @@ function PreviewToolbar({ onNavigate }: { onNavigate?: (page: number) => void })
           }}
         >
           <Sparkles size={12} />
-          Compile
+          <span>Compile</span>
         </button>
         {compileToast && (
           <span
+            className="preview-timing"
             role="status"
             style={{
               padding: '4px 8px',
@@ -527,7 +531,7 @@ function PreviewToolbar({ onNavigate }: { onNavigate?: (page: number) => void })
         {/* Page counter */}
         {totalPages > 0 && (
           <>
-            <span style={{ color: 'var(--text-secondary)', ...BRUTALIST_FONT }}>
+            <span aria-label={`Page ${currentPage} of ${totalPages}`} style={{ color: 'var(--text-secondary)', ...BRUTALIST_FONT }}>
               <span style={{ color: 'var(--text-primary)' }}>{String(currentPage).padStart(2, '0')}</span>
               <span style={{ color: 'var(--text-tertiary)' }}> / {String(totalPages).padStart(2, '0')}</span>
             </span>
@@ -1701,8 +1705,13 @@ export function PreviewPanel() {
   }, [resolvedRenderMode])
 
   return (
-    <div {...stylex.props(styles.element6)}>
+    <div {...stylex.props(styles.element6)} style={{ containerType: 'inline-size' }}>
       <PreviewToolbar onNavigate={scrollToPage} />
+      {hasPreview && status === 'error' && (
+        <div role="status" className="preview-stale">
+          Compilation failed. Showing the last successful preview.
+        </div>
+      )}
 
       <div
         ref={scrollRef}

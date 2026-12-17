@@ -91,7 +91,7 @@ function OpenCommandSearch() {
         if (projectStore.currentFilePath) {
           projectStore.updateFileContent(projectStore.currentFilePath, useEditorStore.getState().source)
         }
-        void projectStore.saveCurrentProject()
+        void projectStore.saveCurrentProject(true)
       },
     },
     {

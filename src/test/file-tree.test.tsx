@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { useUIStore } from '@/stores/ui-store'
 import { FileTree } from '@/components/sidebar/file-tree'
 import { useProjectStore, type Project } from '@/stores/project-store'
 
@@ -30,7 +31,24 @@ describe('FileTree', () => {
 
   it('labels the search input for assistive tech', () => {
     render(<FileTree />)
-    expect(screen.getByLabelText('Search files')).toBeInTheDocument()
+    expect(screen.getByLabelText('Filter filenames')).toBeInTheDocument()
+  })
+
+  it('offers a pointer-accessible project search separate from filtering filenames', () => {
+    render(<FileTree />)
+    fireEvent.click(screen.getByRole('button', { name: 'Search project and commands' }))
+    expect(useUIStore.getState().commandSearchOpen).toBe(true)
+    useUIStore.getState().setCommandSearchOpen(false)
+  })
+
+  it('keeps the original and gives a repeated upload a distinct path', async () => {
+    const { container } = render(<FileTree />)
+    const upload = container.querySelector('input[type=file]')!
+    const file = new File(['= Imported'], 'main.typ', { type: 'text/plain' })
+    fireEvent.change(upload, { target: { files: [file] } })
+    await waitFor(() => expect(useProjectStore.getState().currentFilePath).toBe('/main copy.typ'))
+    expect(useProjectStore.getState().getCurrentProject()?.files.map((entry) => entry.content))
+      .toEqual(['hello', '= Imported'])
   })
 
   it('rejects invalid names in the inline new-file input and cancels on blur', () => {

@@ -508,14 +508,127 @@ body {
     inset: -10px 0;
   }
 
-  .preview-toolbar {
-    justify-content: flex-start;
-    gap: 16px;
+  [data-workspace-status] .secondary-status {
+    display: none;
   }
 
-  .preview-toolbar > * {
+  [data-workspace-status] > div {
+    gap: 6px;
+    white-space: nowrap;
+  }
+
+  [data-workspace-status] > div:last-child {
+    overflow: hidden;
+  }
+}
+
+.project-search-button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font: 12px var(--font-mono);
+  cursor: pointer;
+}
+
+.project-search-button:hover {
+  background: var(--bg-hover);
+}
+
+.project-search-button kbd {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.preview-stale {
+  padding: 6px 10px;
+  color: var(--text-primary);
+  background: var(--bg-elevated);
+  font: 12px/1.4 var(--font-mono);
+  border-bottom: 1px solid var(--border-default);
+}
+
+.render-mode-icon {
+  display: none;
+}
+
+@container (width < 620px) {
+  .preview-toolbar .preview-timing {
+    display: none;
+  }
+
+  .preview-toolbar {
+    padding-inline: 4px;
+  }
+}
+
+@container (width < 510px) {
+  .preview-toolbar .render-mode-name,
+  .preview-toolbar > div:first-child > :not(button) {
+    display: none;
+  }
+
+  .preview-toolbar .render-mode-icon {
+    display: inline;
+  }
+
+  .preview-toolbar > div {
+    gap: 4px !important;
+    padding-left: 0 !important;
     flex-shrink: 0;
   }
+
+  .preview-toolbar button {
+    padding-inline: 4px !important;
+    min-width: 28px;
+  }
+}
+
+@container (width < 360px) {
+  .preview-toolbar .preview-compile-button span {
+    display: none;
+  }
+}
+
+.storage-notice {
+  position: fixed;
+  inset: auto 12px 40px;
+  margin-inline: auto;
+  max-width: 500px;
+  z-index: 45;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--accent);
+  color: var(--text-primary);
+  padding: 12px;
+  font: 12px/1.5 var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.storage-notice button {
+  cursor: pointer;
+  text-decoration: underline;
+  flex-shrink: 0;
+}
+
+.empty-project {
+  display: grid;
+  flex: 1;
+  place-content: center;
+  gap: 12px;
+  font: 13px var(--font-mono);
+}
+
+.empty-project button {
+  padding: 8px;
+  border: 1px solid var(--border-default);
+  cursor: pointer;
 }
 
 .toolbar-button {

@@ -376,7 +376,7 @@ const workflowSteps: { id: WorkflowStep; label: string; description: string }[] 
   {
     id: 'edit',
     label: 'EDIT',
-    description: 'The editor is a full CodeMirror instance with Typst syntax highlighting. Edits are saved to IndexedDB automatically after a short pause, or immediately with Cmd/Ctrl+S. Multiple files can be open; click the sidebar to switch between them.',
+    description: 'The editor is a full CodeMirror instance with Typst syntax highlighting. Edits are saved to IndexedDB automatically after a short pause, or immediately with Cmd/Ctrl+S. Use the sidebar to switch files. If two tabs edit the same project, the later save goes into a recovered copy so both versions survive.',
   },
   {
     id: 'preview',
@@ -614,7 +614,7 @@ export function GuidePage({ onBack }: { onBack: () => void }) {
         {projectStart === 'template' && (
           <>
             <p style={paragraph}>
-              Click <strong style={{ color: 'var(--text-primary)' }}>Initiate from Templates</strong> on the home screen. Two sources are available:
+              Click <strong style={{ color: 'var(--text-primary)' }}>Templates</strong> on the home screen. Two sources are available:
             </p>
             <p style={paragraph}>
               <strong style={{ color: 'var(--text-primary)' }}>Built-in starters</strong> are offline templates for common formats (IEEE journal, conference, generic research paper). Click Import to create a project from one; it opens with a working document already inside.
@@ -703,7 +703,7 @@ export function GuidePage({ onBack }: { onBack: () => void }) {
               ))}
             </div>
             <p style={{ ...paragraph, marginBottom: 0 }}>
-              The command palette (<span style={kbd}>{mod}+K</span>) lists all actions. The sidebar shows project files; click to open, right-click for options (rename, delete). You can also drag files and folders directly onto the sidebar to upload them.
+              Choose Search project in the sidebar or press <span style={kbd}>{mod}+K</span> to search text, filenames and commands. Filter names narrows the file list. Right-click a file or press Shift+F10 to rename or delete it. Drop files onto the sidebar to upload them. If a name is taken, the upload gets a new name.
             </p>
           </>
         )}

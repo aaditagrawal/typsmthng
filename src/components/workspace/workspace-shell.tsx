@@ -14,6 +14,13 @@ import { ErrorBoundary } from '@/components/layout/error-boundary'
 import { useProjectStore } from '@/stores/project-store'
 
 export default function WorkspaceShell() {
+  const projectName = useProjectStore((s) => s.getCurrentProject()?.name)
+  const file = useProjectStore((s) => s.currentFilePath)
+  useEffect(() => {
+    document.title = [file?.replace(/^\//, ''), projectName, 'typsmthng'].filter(Boolean).join(' — ')
+    return () => { document.title = 'typsmthng' }
+  }, [file, projectName])
+
   const sidebarOpen = useProjectStore((s) => s.sidebarOpen)
   const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 767px)').matches)
 
@@ -62,23 +69,31 @@ export default function WorkspaceShell() {
           >
             <FileTree />
           </div>
-          <Group
-            key={narrow ? 'vertical' : 'horizontal'}
-            orientation={narrow ? 'vertical' : 'horizontal'}
-            className={["workspace-panels", stylex.props(styles.element4).className].join(' ')}
-          >
-            <Panel defaultSize={50} minSize={25}>
-              <ErrorBoundary fallbackMessage="Editor crashed.">
-                <TypstEditor />
-              </ErrorBoundary>
-            </Panel>
-            <Separator />
-            <Panel defaultSize={50} minSize={25}>
-              <ErrorBoundary fallbackMessage="Preview crashed.">
-                <PreviewPanel />
-              </ErrorBoundary>
-            </Panel>
-          </Group>
+          {projectName && !file ? (
+            <div className="empty-project">
+              <p>No file open</p>
+              <button onClick={() => useProjectStore.getState().setSidebarOpen(true)}>
+                Show files
+              </button>
+            </div>
+          ) : (
+            <Group
+              orientation={narrow ? 'vertical' : 'horizontal'}
+              className={["workspace-panels", stylex.props(styles.element4).className].join(' ')}
+            >
+              <Panel defaultSize={50} minSize={25}>
+                <ErrorBoundary fallbackMessage="Editor crashed.">
+                  <TypstEditor />
+                </ErrorBoundary>
+              </Panel>
+              <Separator />
+              <Panel defaultSize={50} minSize={25}>
+                <ErrorBoundary fallbackMessage="Preview crashed.">
+                  <PreviewPanel />
+                </ErrorBoundary>
+              </Panel>
+            </Group>
+          )}
         </div>
         <StatusBar />
         <SettingsModal />

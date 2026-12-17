@@ -24,7 +24,8 @@ export function StatusBar() {
   const saveStatus = useEditorStore((s) => s.saveStatus)
   const saveError = useProjectStore((s) => s.saveError)
   const vimMode = useSettingsStore((s) => s.vimMode)
-  const compilerLabel = compileStatus === 'compiling'
+  const saved = useEditorStore((s) => s.showSaveConfirmation)
+  const compilerLabel = compileStatus === 'error' ? 'Compile failed' : compileStatus === 'compiling'
     ? 'Compiling'
     : !compilerReady
       ? 'Initializing'
@@ -33,6 +34,7 @@ export function StatusBar() {
   return (
     <footer
       {...stylex.props(styles.element1)}
+      data-workspace-status=""
       style={{
         height: '28px',
         background: 'var(--bg-surface)',
@@ -47,13 +49,14 @@ export function StatusBar() {
       }}
     >
       <div {...stylex.props(styles.element2)} role="status">
-        <span>{compilerLabel}</span>
+        <span className={saveError || saveStatus !== 'saved' || saved ? 'secondary-status' : undefined}>{compilerLabel}</span>
         {saveError ? (
           <span style={{ color: 'var(--status-error)', fontWeight: 700 }} title={saveError.message}>
             Save failed — {saveError.quota ? 'storage full' : 'error'}
           </span>
         ) : (
           <>
+            {saveStatus === 'saved' && saved && <span>Saved</span>}
             {saveStatus === 'unsaved' && (
               <span style={{ color: 'var(--accent)', fontWeight: 700 }}>Unsaved</span>
             )}
@@ -79,25 +82,25 @@ export function StatusBar() {
         )}
         {compileTime > 0 && (
           <>
-            <span>{compileTime}ms</span>
-            <div style={separatorStyle} />
+            <span className="secondary-status">{compileTime}ms</span>
+            <div className="secondary-status" style={separatorStyle} />
           </>
         )}
         {pageCount > 0 && (
           <>
             <span>{pageCount} {pageCount === 1 ? 'Page' : 'Pages'}</span>
-            <div style={separatorStyle} />
+            <div className="secondary-status" style={separatorStyle} />
           </>
         )}
-        <span>Ln {cursorLine} : Col {cursorCol}</span>
-        <div style={separatorStyle} />
+        <span className="secondary-status">Ln {cursorLine} : Col {cursorCol}</span>
+        <div className="secondary-status" style={separatorStyle} />
         {vimMode && (
           <>
             <span style={{ color: 'var(--accent)', fontWeight: 700 }}>VIM</span>
-            <div style={separatorStyle} />
+            <div className="secondary-status" style={separatorStyle} />
           </>
         )}
-        <span style={{ color: 'var(--accent)', fontWeight: 700 }}>Typst</span>
+        <span className="secondary-status" style={{ color: 'var(--accent)', fontWeight: 700 }}>Typst</span>
       </div>
     </footer>
   )
