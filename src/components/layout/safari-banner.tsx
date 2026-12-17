@@ -1,5 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { X, AlertTriangle } from 'lucide-react'
 
 function isSafari(): boolean {
@@ -23,13 +23,11 @@ export function SafariBanner() {
   })
   const activeRequest = useRef<object | null>(null)
 
-  useEffect(() => () => { activeRequest.current = null }, [])
-
-  useEffect(() => {
-    if (state !== 'granted') return
-    const timer = setTimeout(() => setState('hidden'), 2000)
-    return () => clearTimeout(timer)
-  }, [state])
+  const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const bannerRef = useCallback(() => () => {
+    activeRequest.current = null
+    if (hideTimer.current !== null) clearTimeout(hideTimer.current)
+  }, [])
 
   if (state === 'hidden') return null
 
@@ -49,6 +47,7 @@ export function SafariBanner() {
         if (activeRequest.current !== request) return
         if (granted) {
           setState('granted')
+          hideTimer.current = setTimeout(() => setState('hidden'), 2000)
           localStorage.setItem('safari-banner-dismissed', '1')
         } else {
           setState('denied')
@@ -67,6 +66,7 @@ export function SafariBanner() {
 
   return (
     <div
+      ref={bannerRef}
       {...stylex.props(styles.element1)}
       style={{
         background: '#FFF3ED',

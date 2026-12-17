@@ -1,12 +1,13 @@
 import * as stylex from '@stylexjs/stylex'
-import { useState, useRef, useCallback, useMemo, useEffect } from 'react'
+import { useState, useRef, useCallback, useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { useProjectStore, type ProjectFile } from '@/stores/project-store'
+import { useProjectStore } from '@/stores/project-store'
 import { useUIStore } from '@/stores/ui-store'
+import { focusAndSelect } from '@/components/ui/input-focus'
 import { ContextMenu, type ContextMenuAction } from '@/components/ui/context-menu'
 import { shouldTreatUploadAsText, isLatexPath, isImagePath } from '@/lib/file-classification'
 import { convertUploadedLatexFile } from '@/lib/project-io'
-import { getProjectFileIndex, isHiddenInternalPath } from '@/lib/file-index'
+import { isHiddenInternalPath } from '@/lib/file-index'
 import { basename, dirname } from '@/lib/paths'
 import {
   File,
@@ -90,7 +91,7 @@ interface TreeNode {
   children?: TreeNode[]
 }
 
-function buildTree(files: ProjectFile[]): TreeNode[] {
+function buildTree(paths: string[]): TreeNode[] {
   const root: TreeNode[] = []
   const folderMap = new Map<string, TreeNode>()
 
@@ -111,33 +112,33 @@ function buildTree(files: ProjectFile[]): TreeNode[] {
     return node
   }
 
-  for (const file of files) {
-    if (isHiddenInternalPath(file.path)) {
+  for (const path of paths) {
+    if (isHiddenInternalPath(path)) {
       continue
     }
 
     // Skip .folder placeholders from display
-    const fileName = basename(file.path)
+    const fileName = basename(path)
     if (fileName === '.folder') {
       // But still ensure the folder exists in the tree
-      const folderPath = dirname(file.path)
+      const folderPath = dirname(path)
       if (folderPath && folderPath !== '/') {
         ensureFolder(folderPath)
       }
       continue
     }
 
-    const parts = file.path.split('/').filter(Boolean)
+    const parts = path.split('/').filter(Boolean)
     if (parts.length === 1) {
       // Root-level file
-      root.push({ name: parts[0], path: file.path, isFolder: false })
+      root.push({ name: parts[0], path, isFolder: false })
     } else {
       // File inside folder(s)
       const folderPath = '/' + parts.slice(0, -1).join('/')
       const parent = ensureFolder(folderPath)
       parent.children!.push({
         name: parts[parts.length - 1],
-        path: file.path,
+        path,
         isFolder: false,
       })
     }
@@ -324,25 +325,15 @@ function InlineNameInput({
   isFolder: boolean
 }) {
   const [value, setValue] = useState(initialValue)
-  const inputRef = useRef<HTMLInputElement>(null)
   const lifecycle = useRef<'editing' | 'submitting'>('editing')
 
-  useEffect(() => {
-    // Select filename without extension for files
-    if (inputRef.current) {
-      inputRef.current.focus()
-      if (!isFolder) {
-        const dotIndex = initialValue.lastIndexOf('.')
-        if (dotIndex > 0) {
-          inputRef.current.setSelectionRange(0, dotIndex)
-        } else {
-          inputRef.current.select()
-        }
-      } else {
-        inputRef.current.select()
-      }
-    }
-  }, [initialValue, isFolder])
+  const selectName = useCallback((input: HTMLInputElement | null) => {
+    if (!input) return
+    input.focus()
+    const dot = isFolder ? -1 : input.value.lastIndexOf('.')
+    if (dot > 0) input.setSelectionRange(0, dot)
+    else input.select()
+  }, [isFolder])
 
   const handleSubmit = async () => {
     if (lifecycle.current === 'submitting') return
@@ -376,7 +367,7 @@ function InlineNameInput({
         : <File size={14} {...stylex.props(styles.element12)} style={{ color: 'var(--text-tertiary)' }} />
       }
       <input
-        ref={inputRef}
+        ref={selectName}
         value={value}
         onChange={(e) => setValue(e.target.value)}
         onBlur={handleSubmit}
@@ -406,7 +397,7 @@ function FolderItem({
   depth,
   isOpen,
   onToggle,
-  expandedSet,
+  collapsedFolders,
   onToggleFolder,
   currentFilePath,
   onCreateInFolder,
@@ -415,14 +406,11 @@ function FolderItem({
   depth: number
   isOpen: boolean
   onToggle: () => void
-  expandedSet: Set<string>
+  collapsedFolders: Set<string>
   onToggleFolder: (path: string) => void
   currentFilePath: string | null
   onCreateInFolder: (folderPath: string, type: 'file' | 'folder') => void
 }) {
-  const { deleteFolder, renameFolder } = useProjectStore(
-    useShallow((s) => ({ deleteFolder: s.deleteFolder, renameFolder: s.renameFolder }))
-  )
   const [rowMode, setRowMode] = useState<RowMode>({ mode: 'idle' })
 
   const handleContextMenu = (e: React.MouseEvent) => {
@@ -440,7 +428,7 @@ function FolderItem({
     const newPath = parentPath ? `${parentPath}/${newName}` : `/${newName}`
     try {
       flushEditorBufferBeforePathChange(node.path, true)
-      await renameFolder(node.path, newPath)
+      await useProjectStore.getState().renameFolder(node.path, newPath)
       setRowMode({ mode: 'idle' })
     } catch (error) {
       alert(error instanceof Error ? error.message : 'Could not rename folder.')
@@ -480,7 +468,7 @@ function FolderItem({
       icon: <Trash2 size={12} />,
       onClick: () => {
         if (confirm(`Delete folder "${node.name}" and all its contents?`)) {
-          deleteFolder(node.path)
+          useProjectStore.getState().deleteFolder(node.path)
         }
       },
       danger: true,
@@ -548,9 +536,9 @@ function FolderItem({
                 key={child.path}
                 node={child}
                 depth={depth + 1}
-                isOpen={expandedSet.has(child.path)}
+                isOpen={!collapsedFolders.has(child.path)}
                 onToggle={() => onToggleFolder(child.path)}
-                expandedSet={expandedSet}
+                collapsedFolders={collapsedFolders}
                 onToggleFolder={onToggleFolder}
                 currentFilePath={currentFilePath}
                 onCreateInFolder={onCreateInFolder}
@@ -615,18 +603,8 @@ function FileItem({
   isActive: boolean
   depth: number
 }) {
-  // Intentionally no subscriptions to the editor source or project identity
-  // here — they change on every keystroke/sync and would re-render every row.
-  // handleDuplicate reads both from getState() at call time instead.
-  const { selectFile, createFile, addBinaryFile, deleteFile, renameFile } = useProjectStore(
-    useShallow((s) => ({
-      selectFile: s.selectFile,
-      createFile: s.createFile,
-      addBinaryFile: s.addBinaryFile,
-      deleteFile: s.deleteFile,
-      renameFile: s.renameFile,
-    }))
-  )
+  // Read actions at event time. One store subscription per row makes every
+  // buffer flush visit every file, even when the paths are unchanged.
   const [rowMode, setRowMode] = useState<RowMode>({ mode: 'idle' })
 
   const handleContextMenu = (e: React.MouseEvent) => {
@@ -643,7 +621,7 @@ function FileItem({
     const dir = dirname(path)
     try {
       flushEditorBufferBeforePathChange(path, false)
-      await renameFile(path, `${dir}/${newName}`)
+      await useProjectStore.getState().renameFile(path, `${dir}/${newName}`)
       setRowMode({ mode: 'idle' })
     } catch (error) {
       alert(error instanceof Error ? error.message : 'Could not rename file.')
@@ -666,12 +644,12 @@ function FileItem({
         window.alert('This file is not available to duplicate right now.')
         return
       }
-      await addBinaryFile(duplicatePath, new Uint8Array(file.binaryData))
+      await useProjectStore.getState().addBinaryFile(duplicatePath, new Uint8Array(file.binaryData))
       return
     }
 
     const content = currentFilePath === path ? useEditorStore.getState().source : file.content
-    await createFile(duplicatePath, content)
+    await useProjectStore.getState().createFile(duplicatePath, content)
   }
 
   if (rowMode.mode === 'renaming') {
@@ -704,7 +682,7 @@ function FileItem({
       icon: <Trash2 size={12} />,
       onClick: () => {
         if (confirm(`Delete "${name}"?`)) {
-          deleteFile(path)
+          useProjectStore.getState().deleteFile(path)
         }
       },
       danger: true,
@@ -733,7 +711,7 @@ function FileItem({
           if (isImagePath(name)) {
             useUIStore.getState().setImagePreviewPath(path)
           } else {
-            selectFile(path)
+            useProjectStore.getState().selectFile(path)
             if (window.matchMedia('(max-width: 767px)').matches) useProjectStore.getState().setSidebarOpen(false)
           }
         }}
@@ -790,12 +768,7 @@ function NewItemInput({
   onCancel: () => void
 }) {
   const [value, setValue] = useState('')
-  const inputRef = useRef<HTMLInputElement>(null)
   const lifecycle = useRef<'editing' | 'submitting'>('editing')
-
-  useEffect(() => {
-    inputRef.current?.focus()
-  }, [])
 
   const handleSubmit = async () => {
     if (lifecycle.current === 'submitting') return
@@ -846,7 +819,7 @@ function NewItemInput({
         : <FilePlus size={14} {...stylex.props(styles.element25)} style={{ color: 'var(--text-tertiary)' }} />
       }
       <input
-        ref={inputRef}
+        autoFocus
         value={value}
         placeholder={type === 'folder' ? 'folder name' : 'file name'}
         onChange={(e) => setValue(e.target.value)}
@@ -1023,8 +996,13 @@ function alertSkippedEntries(skipped: string[]) {
 // ── Main FileTree component ──
 
 export function FileTree() {
+  const projectId = useProjectStore((s) => s.currentProjectId)
+  return <ProjectFiles key={projectId} />
+}
+
+function ProjectFiles() {
   const {
-    projects,
+    projectName,
     createFile,
     createFolder,
     createFilesBatch,
@@ -1033,7 +1011,7 @@ export function FileTree() {
     currentFilePath,
   } = useProjectStore(
     useShallow((s) => ({
-      projects: s.projects,
+      projectName: s.getCurrentProject()?.name,
       createFile: s.createFile,
       createFolder: s.createFolder,
       createFilesBatch: s.createFilesBatch,
@@ -1046,14 +1024,11 @@ export function FileTree() {
   const folderInputRef = useRef<HTMLInputElement>(null)
   const newButtonRef = useRef<HTMLButtonElement>(null)
   const [searchQuery, setSearchQuery] = useState('')
-  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set())
   const [importing, setImporting] = useState(false)
   const importingRef = useRef(false)
   const dragDepthRef = useRef(0)
   const [projectDropdownOpen, setProjectDropdownOpen] = useState(false)
   const [projectNameDraft, setProjectNameDraft] = useState<string | null>(null)
-  const renamingProject = projectNameDraft !== null
-  const projectNameInputRef = useRef<HTMLInputElement>(null)
   const [dropdownRect, setDropdownRect] = useState<{ left: number; bottom: number } | null>(null)
   const [newItem, setNewItem] = useState<{
     parentPath: string
@@ -1061,62 +1036,29 @@ export function FileTree() {
     depth: number
   } | null>(null)
 
-  const currentProject = projects.find((p) => p.id === currentProjectId)
-  const fileIndex = useMemo(() => getProjectFileIndex(currentProject), [currentProject])
-
-  // Focus rename input when entering rename mode
-  useEffect(() => {
-    if (renamingProject && projectNameInputRef.current) {
-      projectNameInputRef.current.focus()
-      projectNameInputRef.current.select()
-    }
-  }, [renamingProject])
+  // The tree only displays paths. Preserve its identity through content edits
+  // while still reflecting creates, renames, moves and deletes immediately.
+  const paths = useProjectStore(useShallow((s) => s.getCurrentProject()?.files.map((file) => file.path) ?? []))
 
   const handleProjectRenameStart = useCallback(() => {
-    setProjectNameDraft(currentProject?.name ?? '')
-  }, [currentProject?.name])
+    setProjectNameDraft(projectName ?? '')
+  }, [projectName])
 
   const handleProjectRenameSubmit = useCallback(() => {
     const trimmed = projectNameDraft?.trim()
-    if (trimmed && currentProjectId && trimmed !== currentProject?.name) {
+    if (trimmed && currentProjectId && trimmed !== projectName) {
       useProjectStore.getState().renameProject(currentProjectId, trimmed)
     }
     setProjectNameDraft(null)
-  }, [projectNameDraft, currentProjectId, currentProject?.name])
+  }, [projectNameDraft, currentProjectId, projectName])
 
-  // Build tree from files
-  const tree = useMemo(() => {
-    if (!currentProject) return []
-    return buildTree(fileIndex.treeFiles)
-  }, [currentProject, fileIndex.treeFiles])
+  const tree = useMemo(() => buildTree(paths), [paths])
 
-  // Expand all folders when a project's tree first renders, and again after
-  // switching projects — the previous project's expansion state must not
-  // carry over. The ref tracks which project the expansion was built for,
-  // avoiding a setState loop in the effect after first render.
-  const initialExpansionRef = useRef<string | null>(null)
-  useEffect(() => {
-    if (currentProjectId && initialExpansionRef.current !== currentProjectId && tree.length > 0) {
-      initialExpansionRef.current = currentProjectId
-      const allFolders = new Set<string>()
-      function collectFolders(nodes: TreeNode[]) {
-        for (const node of nodes) {
-          if (node.isFolder) {
-            allFolders.add(node.path)
-            if (node.children) collectFolders(node.children)
-          }
-        }
-      }
-      collectFolders(tree)
-      // Use requestAnimationFrame to avoid setState in effect synchronously
-      requestAnimationFrame(() => {
-        setExpandedFolders(allFolders)
-      })
-    }
-  }, [tree, currentProjectId])
+  // A project starts expanded. Only explicit collapses need to be remembered.
+  const [collapsedFolders, setCollapsedFolders] = useState(() => new Set<string>())
 
   const toggleFolder = useCallback((path: string) => {
-    setExpandedFolders((prev) => {
+    setCollapsedFolders((prev) => {
       const next = new Set(prev)
       if (next.has(path)) {
         next.delete(path)
@@ -1155,9 +1097,9 @@ export function FileTree() {
   // Handle creating new items inline
   const handleCreateInFolder = useCallback((folderPath: string, type: 'file' | 'folder') => {
     // Make sure the folder is expanded
-    setExpandedFolders((prev) => {
+    setCollapsedFolders((prev) => {
       const next = new Set(prev)
-      next.add(folderPath)
+      next.delete(folderPath)
       return next
     })
     // Calculate depth from path
@@ -1180,9 +1122,9 @@ export function FileTree() {
       const folderPath = path
       await createFolder(folderPath)
       // Auto-expand the new folder
-      setExpandedFolders((prev) => {
+      setCollapsedFolders((prev) => {
         const next = new Set(prev)
-        next.add(folderPath)
+        next.delete(folderPath)
         return next
       })
     }
@@ -1374,9 +1316,9 @@ export function FileTree() {
             key={node.path}
             node={node}
             depth={depth}
-            isOpen={expandedFolders.has(node.path)}
+            isOpen={!collapsedFolders.has(node.path)}
             onToggle={() => toggleFolder(node.path)}
-            expandedSet={expandedFolders}
+            collapsedFolders={collapsedFolders}
             onToggleFolder={toggleFolder}
             currentFilePath={currentFilePath}
             onCreateInFolder={handleCreateInFolder}
@@ -1386,7 +1328,7 @@ export function FileTree() {
         if (
           newItem &&
           newItem.parentPath === node.path &&
-          expandedFolders.has(node.path)
+          !collapsedFolders.has(node.path)
         ) {
           result.push(
             <NewItemInput
@@ -1434,7 +1376,7 @@ export function FileTree() {
             }}
           >
             <input
-              ref={projectNameInputRef}
+              ref={focusAndSelect}
               value={projectNameDraft}
               onChange={(e) => setProjectNameDraft(e.target.value)}
               onBlur={handleProjectRenameSubmit}
@@ -1477,7 +1419,7 @@ export function FileTree() {
             }}
           >
             <span {...stylex.props(styles.element36)}>
-              {currentProject?.name ?? 'Project'}
+              {projectName ?? 'Project'}
             </span>
             <ChevronDown
               size={13}

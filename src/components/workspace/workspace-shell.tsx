@@ -3,7 +3,7 @@ import { Panel, Group, Separator } from 'react-resizable-panels'
 import { Toolbar } from '@/components/layout/toolbar'
 import { StatusBar } from '@/components/layout/status-bar'
 import { SafariBanner } from '@/components/layout/safari-banner'
-import { useEffect, useState } from 'react'
+import { useMemo, useSyncExternalStore } from 'react'
 import { TypstEditor } from '@/components/editor/typst-editor'
 import { PreviewPanel } from '@/components/preview/preview-panel'
 import { FileTree } from '@/components/sidebar/file-tree'
@@ -13,38 +13,53 @@ import { ImagePreviewModal } from '@/components/preview/image-preview-modal'
 import { ErrorBoundary } from '@/components/layout/error-boundary'
 import { useProjectStore } from '@/stores/project-store'
 
+function useNarrowWorkspace() {
+  const media = useMemo(() => {
+    const query = window.matchMedia('(max-width: 767px)')
+    return {
+      matches: () => query.matches,
+      subscribe(notify: () => void) {
+        query.addEventListener('change', notify)
+        return () => query.removeEventListener('change', notify)
+      },
+    }
+  }, [])
+  return useSyncExternalStore(media.subscribe, media.matches)
+}
+
+function workspaceTitle(state: ReturnType<typeof useProjectStore.getState>) {
+  return [state.currentFilePath?.replace(/^\//, ''), state.getCurrentProject()?.name, 'typsmthng']
+    .filter(Boolean).join(' — ')
+}
+
+function attachWorkspace() {
+  const previousTitle = document.title
+  document.title = workspaceTitle(useProjectStore.getState())
+  const unsubscribe = useProjectStore.subscribe((state, previous) => {
+    const changedFile = state.currentFilePath !== previous.currentFilePath
+    if (changedFile || state.currentProjectId !== previous.currentProjectId || state.projects !== previous.projects) {
+      const title = workspaceTitle(state)
+      if (document.title !== title) document.title = title
+    }
+    if (changedFile && state.sidebarOpen && window.matchMedia('(max-width: 767px)').matches) {
+      state.setSidebarOpen(false)
+    }
+  })
+  return () => {
+    unsubscribe()
+    document.title = previousTitle
+  }
+}
+
 export default function WorkspaceShell() {
   const projectName = useProjectStore((s) => s.getCurrentProject()?.name)
   const file = useProjectStore((s) => s.currentFilePath)
-  useEffect(() => {
-    document.title = [file?.replace(/^\//, ''), projectName, 'typsmthng'].filter(Boolean).join(' — ')
-    return () => { document.title = 'typsmthng' }
-  }, [file, projectName])
-
   const sidebarOpen = useProjectStore((s) => s.sidebarOpen)
-  const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 767px)').matches)
-
-  useEffect(() => {
-    const query = window.matchMedia('(max-width: 767px)')
-    const update = () => setNarrow(query.matches)
-    query.addEventListener('change', update)
-    return () => query.removeEventListener('change', update)
-  }, [])
-
-  // On the narrow breakpoint the sidebar overlays the editor, so close it
-  // once a file is picked instead of leaving it covering the workspace.
-  useEffect(() => {
-    if (!narrow) return
-    return useProjectStore.subscribe((state, prevState) => {
-      if (state.currentFilePath !== prevState.currentFilePath && state.sidebarOpen) {
-        state.setSidebarOpen(false)
-      }
-    })
-  }, [narrow])
+  const narrow = useNarrowWorkspace()
 
   return (
     <ErrorBoundary fallbackMessage="The application encountered an unexpected error.">
-      <div {...stylex.props(styles.element1)} style={{ background: 'var(--bg-app)' }}>
+      <div ref={attachWorkspace} {...stylex.props(styles.element1)} style={{ background: 'var(--bg-app)' }}>
         <SafariBanner />
         <Toolbar />
         <div className={["workspace-main", stylex.props(styles.element2).className].join(' ')}>

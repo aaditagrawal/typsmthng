@@ -1,76 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { ChevronRight } from 'lucide-react'
-
-const FOCUSABLE_SELECTOR =
-  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-
-/**
- * Dialog accessibility helper: moves focus into the panel on open, traps Tab
- * within it, closes on Escape, and restores focus to the invoking element on
- * close. The panel element should have `tabIndex={-1}` so it can receive
- * initial focus, plus `role="dialog"`, `aria-modal="true"` and an aria-label.
- */
-// eslint-disable-next-line react-refresh/only-export-components -- shared hook co-located with the shared overlay component
-export function useModalA11y(
-  panelRef: React.RefObject<HTMLElement | null>,
-  open: boolean,
-  onClose: () => void,
-) {
-  const onCloseRef = useRef(onClose)
-  useEffect(() => {
-    onCloseRef.current = onClose
-  })
-
-  useEffect(() => {
-    if (!open) return
-    const panel = panelRef.current
-    if (!panel) return
-
-    const previouslyFocused = document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : null
-    if (!panel.contains(document.activeElement)) {
-      panel.focus()
-    }
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onCloseRef.current()
-        return
-      }
-      if (event.key !== 'Tab') return
-
-      const focusables = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
-      if (focusables.length === 0) {
-        event.preventDefault()
-        panel.focus()
-        return
-      }
-
-      const first = focusables[0]
-      const last = focusables[focusables.length - 1]
-      const active = document.activeElement
-      if (event.shiftKey) {
-        if (active === first || active === panel || !panel.contains(active)) {
-          event.preventDefault()
-          last.focus()
-        }
-      } else if (active === last || !panel.contains(active)) {
-        event.preventDefault()
-        first.focus()
-      }
-    }
-
-    document.addEventListener('keydown', handleKeyDown)
-    return () => {
-      document.removeEventListener('keydown', handleKeyDown)
-      if (previouslyFocused && previouslyFocused.isConnected && previouslyFocused !== document.body) {
-        previouslyFocused.focus()
-      }
-    }
-  }, [panelRef, open])
-}
 
 export interface ContextMenuAction {
   label: string
@@ -97,30 +27,17 @@ function ContextMenuPanel({
   const [submenu, setSubmenu] = useState<{ index: number; x: number; y: number } | null>(null)
   const openSubmenuIndex = submenu?.index ?? null
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([])
-  const panelRef = useRef<HTMLDivElement>(null)
-  const [position, setPosition] = useState(() => ({
-    left: Math.max(8, Math.min(x, window.innerWidth - 188)),
-    top: Math.max(8, y),
-  }))
-
   const estimatedWidth = 232
 
-  // Clamp against the real rendered panel size so long menus near the bottom
-  // of the screen reposition instead of getting cut off.
-  useLayoutEffect(() => {
-    const panel = panelRef.current
+  // Measure once the menu and its items are attached, before the first paint.
+  const panelRef = useCallback((panel: HTMLDivElement | null) => {
     if (!panel) return
     const rect = panel.getBoundingClientRect()
     const width = rect.width || 220
     const height = rect.height
-    setPosition({
-      left: Math.max(8, Math.min(x, window.innerWidth - width - 8)),
-      top: Math.max(8, Math.min(y, window.innerHeight - height - 8)),
-    })
-  }, [x, y])
+    panel.style.left = `${Math.max(8, Math.min(x, window.innerWidth - width - 8))}px`
+    panel.style.top = `${Math.max(8, Math.min(y, window.innerHeight - height - 8))}px`
 
-  // Focus the first enabled item on mount; restore focus when the menu closes.
-  useEffect(() => {
     const previouslyFocused = document.activeElement instanceof HTMLElement
       ? document.activeElement
       : null
@@ -131,7 +48,7 @@ function ContextMenuPanel({
         previouslyFocused.focus()
       }
     }
-  }, [])
+  }, [x, y])
 
   const moveFocus = (direction: 1 | -1) => {
     const items = itemRefs.current.filter(
@@ -181,8 +98,6 @@ function ContextMenuPanel({
         role="menu"
         {...stylex.props(styles.element1)}
         style={{
-          left: position.left,
-          top: position.top,
           background: 'var(--bg-elevated)',
           border: 'none',
           borderRadius: '2px',
@@ -342,7 +257,7 @@ export function ContextMenu({
   actions: ContextMenuAction[]
   onClose: () => void
 }) {
-  useEffect(() => {
+  const backdropRef = useCallback(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose()
     }
@@ -362,6 +277,7 @@ export function ContextMenu({
   return (
     <>
       <div
+        ref={backdropRef}
         {...stylex.props(styles.element3)}
         onMouseDown={(event) => {
           event.preventDefault()

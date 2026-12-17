@@ -1,5 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
-import { useRef, useState, useEffect, useCallback, useMemo } from 'react'
+import { useRef, useState, useCallback, useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { EditorView } from '@codemirror/view'
 import { useCompileStore, type Diagnostic } from '@/stores/compile-store'
@@ -102,7 +102,6 @@ function useToolbarDropdown() {
   // Closed has no position; open always has the trigger's measured position.
   const [menuPosition, setMenuPosition] = useState<ToolbarMenuPosition | null>(null)
   const open = menuPosition !== null
-  const containerRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
 
   const close = useCallback((restoreFocus = false) => {
@@ -120,8 +119,8 @@ function useToolbarDropdown() {
     }
   }, [])
 
-  useEffect(() => {
-    if (!open) return
+  const menuRef = useCallback((menu: HTMLDivElement | null) => {
+    if (!menu) return
 
     const updatePosition = () => {
       const rect = triggerRef.current?.getBoundingClientRect()
@@ -133,7 +132,7 @@ function useToolbarDropdown() {
     }
 
     const handleMouseDown = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+      if (!menu.contains(e.target as Node) && !triggerRef.current?.contains(e.target as Node)) {
         setMenuPosition(null)
       }
     }
@@ -154,9 +153,9 @@ function useToolbarDropdown() {
       window.removeEventListener('resize', updatePosition)
       window.removeEventListener('scroll', updatePosition, true)
     }
-  }, [open])
+  }, [])
 
-  return { open, toggle, close, containerRef, triggerRef, menuPosition }
+  return { open, toggle, close, menuRef, triggerRef, menuPosition }
 }
 
 const toolbarMenuBaseStyle: React.CSSProperties = {
@@ -172,7 +171,7 @@ function ZoomDropdown() {
   const { zoom, fitMode, setFitMode, setZoom } = usePreviewStore(
     useShallow((s) => ({ zoom: s.zoom, fitMode: s.fitMode, setFitMode: s.setFitMode, setZoom: s.setZoom }))
   )
-  const { open, toggle, close, containerRef, triggerRef, menuPosition } = useToolbarDropdown()
+  const { open, toggle, close, menuRef, triggerRef, menuPosition } = useToolbarDropdown()
   const [customValue, setCustomValue] = useState('')
   const customInputRef = useRef<HTMLInputElement>(null)
 
@@ -187,7 +186,7 @@ function ZoomDropdown() {
   }
 
   return (
-    <div ref={containerRef} style={{ position: 'relative', marginRight: '8px' }}>
+    <div style={{ position: 'relative', marginRight: '8px' }}>
       <BrutalistBtn
         ref={triggerRef}
         style={{
@@ -208,6 +207,7 @@ function ZoomDropdown() {
 
       {open && menuPosition && (
         <div
+          ref={menuRef}
           style={{
             ...toolbarMenuBaseStyle,
             top: menuPosition.top,
@@ -335,7 +335,7 @@ function RenderModeDropdown() {
   const { renderMode, setRenderMode } = usePreviewStore(
     useShallow((s) => ({ renderMode: s.renderMode, setRenderMode: s.setRenderMode }))
   )
-  const { open, toggle, close, containerRef, triggerRef, menuPosition } = useToolbarDropdown()
+  const { open, toggle, close, menuRef, triggerRef, menuPosition } = useToolbarDropdown()
   const resolvedMode = resolvePreviewRenderMode(renderMode)
 
   const label = renderMode === 'auto'
@@ -343,7 +343,7 @@ function RenderModeDropdown() {
     : renderMode.toUpperCase()
 
   return (
-    <div ref={containerRef} style={{ position: 'relative', marginRight: '8px' }}>
+    <div style={{ position: 'relative', marginRight: '8px' }}>
       <BrutalistBtn
         ref={triggerRef}
         style={{
@@ -366,6 +366,7 @@ function RenderModeDropdown() {
 
       {open && menuPosition && (
         <div
+          ref={menuRef}
           style={{
             ...toolbarMenuBaseStyle,
             top: menuPosition.top,
@@ -409,33 +410,25 @@ function RenderModeDropdown() {
   )
 }
 
-function useCompileToast() {
-  const compileTime = useCompileStore((s) => s.compileTime)
-  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null)
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const lastShownCompileTimeRef = useRef(0)
-
-  const showTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-
-  useEffect(() => {
-    if (compileTime <= 0 || compileTime === lastShownCompileTimeRef.current) return
-    lastShownCompileTimeRef.current = compileTime
-
-    if (showTimerRef.current) clearTimeout(showTimerRef.current)
-    showTimerRef.current = setTimeout(() => setToast({ message: `Compiled in ${compileTime}ms`, type: 'success' }), 0)
-
-    if (timerRef.current) clearTimeout(timerRef.current)
-    timerRef.current = setTimeout(() => setToast(null), 2000)
-  }, [compileTime])
-
-  useEffect(() => {
-    return () => {
-      if (timerRef.current) clearTimeout(timerRef.current)
-      if (showTimerRef.current) clearTimeout(showTimerRef.current)
-    }
-  }, [])
-
-  return toast
+// Changing the message key starts a fresh lifetime. Each notice cancels its
+// own timer when replaced or when the preview closes.
+function PreviewNotice({ duration, className, style, children }: {
+  duration: number
+  className?: string
+  style: React.CSSProperties
+  children: React.ReactNode
+}) {
+  const [visible, setVisible] = useState(true)
+  const noticeRef = useCallback(() => {
+    const timer = setTimeout(() => setVisible(false), duration)
+    return () => clearTimeout(timer)
+  }, [duration])
+  if (!visible) return null
+  return (
+    <span ref={noticeRef} className={className} role="status" style={style}>
+      {children}
+    </span>
+  )
 }
 
 function PreviewToolbar({ onNavigate }: { onNavigate?: (page: number) => void }) {
@@ -448,7 +441,7 @@ function PreviewToolbar({ onNavigate }: { onNavigate?: (page: number) => void })
       setCurrentPage: s.setCurrentPage,
     }))
   )
-  const compileToast = useCompileToast()
+  const compileTime = useCompileStore((s) => s.compileTime)
 
   const errors = errorCount
   const handleCompile = () => {
@@ -494,23 +487,24 @@ function PreviewToolbar({ onNavigate }: { onNavigate?: (page: number) => void })
           <Sparkles size={12} />
           <span>Compile</span>
         </button>
-        {compileToast && (
-          <span
+        {compileTime > 0 && (
+          <PreviewNotice
+            key={compileTime}
+            duration={2000}
             className="preview-timing"
-            role="status"
             style={{
               padding: '4px 8px',
               borderRadius: '2px',
               background: 'var(--bg-elevated)',
-              border: `1px solid ${compileToast.type === 'error' ? 'var(--status-error)' : 'var(--border-strong)'}`,
-              color: compileToast.type === 'error' ? 'var(--status-error)' : 'var(--text-secondary)',
+              border: '1px solid var(--border-strong)',
+              color: 'var(--text-secondary)',
               ...BRUTALIST_FONT,
               fontSize: '10px',
               fontWeight: 600,
             }}
           >
-            {compileToast.message}
-          </span>
+            Compiled in {compileTime}ms
+          </PreviewNotice>
         )}
         {errors > 0 && (
           <>
@@ -580,29 +574,10 @@ function PreviewToolbar({ onNavigate }: { onNavigate?: (page: number) => void })
 
 function PageIndicator({ totalPages }: { totalPages: number }) {
   const currentPage = usePreviewStore((s) => s.currentPage)
-  const [visible, setVisible] = useState(false)
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-
-  const show = useCallback(() => {
-    requestAnimationFrame(() => setVisible(true))
-    if (timerRef.current) clearTimeout(timerRef.current)
-    timerRef.current = setTimeout(() => setVisible(false), 1500)
-  }, [])
-
-  useEffect(() => {
-    show()
-  }, [currentPage, show])
-
-  useEffect(() => {
-    return () => {
-      if (timerRef.current) clearTimeout(timerRef.current)
-    }
-  }, [])
-
   if (totalPages <= 1) return null
 
   return (
-    <div
+    <PreviewNotice key={currentPage} duration={1500}
       style={{
         position: 'absolute',
         bottom: '12px',
@@ -616,14 +591,13 @@ function PageIndicator({ totalPages }: { totalPages: number }) {
         fontSize: '10px',
         fontWeight: 600,
         pointerEvents: 'none',
-        opacity: visible ? 1 : 0,
-        transition: 'opacity 180ms var(--motion-ease-out)',
+        animation: 'preview-page-fade 180ms var(--motion-ease-out) 1320ms forwards',
         zIndex: 10,
         fontVariantNumeric: 'tabular-nums',
       }}
     >
       Page {currentPage} of {totalPages}
-    </div>
+    </PreviewNotice>
   )
 }
 
@@ -1106,8 +1080,7 @@ function getPreviewLinkHref(pageEl: HTMLElement, target: Element): string | null
 }
 
 function usePreviewClickHandler(ignoreClickRef?: { current: boolean }) {
-  const [clickToast, setClickToast] = useState<string | null>(null)
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [clickToast, setClickToast] = useState<{ line: number; id: number } | null>(null)
   const renderNodesCacheRef = useRef<WeakMap<Element, Element[]>>(new WeakMap())
   const textNodesCacheRef = useRef<WeakMap<Element, HTMLElement[]>>(new WeakMap())
 
@@ -1154,6 +1127,7 @@ function usePreviewClickHandler(ignoreClickRef?: { current: boolean }) {
       if (candidates.length > 0) {
         const injectedPreambleLines = getInjectedPreambleLineCountForProject()
         const spans = await resolveSourceLocBatch(vectorData, candidates.map((c) => c.path))
+        if (!pageEl.isConnected || useCompileStore.getState().vectorData !== vectorData) return
         let best: { line: number; score: number } | null = null
 
         for (let i = 0; i < spans.length; i++) {
@@ -1192,10 +1166,8 @@ function usePreviewClickHandler(ignoreClickRef?: { current: boolean }) {
     const fromLine = Math.max(1, targetLine - PREVIEW_TO_EDITOR_ROLLOVER_LINES)
     const toLine = Math.min(totalLines, targetLine + PREVIEW_TO_EDITOR_ROLLOVER_LINES)
     scrollEditorToArea(fromLine, toLine)
-    setClickToast(`AREA ~ Ln ${targetLine}`)
+    setClickToast((prev) => ({ line: targetLine, id: (prev?.id ?? 0) + 1 }))
 
-    if (timerRef.current) clearTimeout(timerRef.current)
-    timerRef.current = setTimeout(() => setClickToast(null), PREVIEW_CLICK_TOAST_DURATION_MS)
     perfMeasure('preview.click-map', clickMapStart, {
       renderNodes: renderNodeCount,
       candidates: candidateCount,
@@ -1206,12 +1178,6 @@ function usePreviewClickHandler(ignoreClickRef?: { current: boolean }) {
   const handleDoubleClick = useCallback((e: React.MouseEvent) => {
     void locatePreviewContent(e.target as Element, e.clientX, e.clientY)
   }, [locatePreviewContent])
-
-  useEffect(() => {
-    return () => {
-      if (timerRef.current) clearTimeout(timerRef.current)
-    }
-  }, [])
 
   return { clickToast, handleDoubleClick, locatePreviewContent }
 }
@@ -1320,6 +1286,158 @@ function getCanvasAnchorElement(rootEl: HTMLDivElement, clientX: number, clientY
   return rootEl
 }
 
+// Keep the preview in sync even when a compile finishes just after switching
+// render mode. Only request an SVG once until the mode or artifact is reset.
+function bindPreviewResults() {
+  let requested = false
+  let generation = 0
+  function reconcile() {
+    const result = useCompileStore.getState()
+    const preview = usePreviewStore.getState()
+    preview.setCurrentPage(Math.max(1, Math.min(preview.currentPage, result.totalPages)))
+    if (resolvePreviewRenderMode(preview.renderMode) !== 'svg' || result.svg !== null || !result.vectorData) {
+      requested = false
+      return
+    }
+    if (requested) return
+    requested = true
+    const request = ++generation
+    // Exit the current store notification before scheduling another compile.
+    queueMicrotask(() => {
+      if (requested && request === generation) {
+        void forceCompile(useEditorStore.getState().source, useProjectStore.getState().currentFilePath)
+      }
+    })
+  }
+  const stopResults = useCompileStore.subscribe((next, prev) => {
+    if (next.vectorData !== prev.vectorData || next.svg !== prev.svg || next.totalPages !== prev.totalPages) reconcile()
+  })
+  const stopMode = usePreviewStore.subscribe((next, prev) => {
+    if (next.renderMode !== prev.renderMode) reconcile()
+  })
+  reconcile()
+  return () => {
+    generation++
+    stopMode()
+    stopResults()
+  }
+}
+
+// A wheel gesture belongs to this viewport. Scale the surface during the
+// gesture, then commit the layout width once and restore the cursor anchor.
+function bindWheelZoom(el: HTMLDivElement, getPage: () => HTMLDivElement | null, resolvedRenderMode: 'canvas' | 'svg') {
+  let zoomFrame: number | null = null
+  let pendingWheelDelta = 0
+  let gestureState: ZoomGestureState | null = null
+  let commitTimer: ReturnType<typeof setTimeout> | null = null
+
+  const commitZoom = () => {
+    commitTimer = null
+    const gesture = gestureState
+    const pageEl = getPage()
+    if (!gesture || !pageEl) return
+
+    const finalZoom = gesture.currentZoom
+    gestureState = null
+
+    // Capture anchor while transform is still applied — the transform-origin
+    // point stays at the original cursor viewport position.
+    const anchorEl = resolvedRenderMode === 'canvas'
+      ? getCanvasAnchorElement(pageEl, gesture.anchorClientX, gesture.anchorClientY)
+      : pageEl
+    const anchor = captureZoomAnchor(
+      el, anchorEl, gesture.anchorClientX, gesture.anchorClientY,
+    )
+
+    // setZoom triggers applyZoomStyle which clears the transform and sets
+    // layout-based width.
+    usePreviewStore.getState().setZoom(finalZoom)
+
+    if (anchor) {
+      void el.offsetHeight
+      restoreZoomAnchor(el, pageEl, anchor)
+    }
+  }
+
+  const flushPendingZoom = () => {
+    zoomFrame = null
+    const pendingDelta = pendingWheelDelta
+    pendingWheelDelta = 0
+    if (pendingDelta === 0) return
+
+    const gesture = gestureState
+    const pageEl = getPage()
+    if (!gesture || !pageEl) return
+
+    const nextZoom = clampZoom(gesture.currentZoom + pendingDelta)
+    if (nextZoom === gesture.currentZoom) {
+      if (commitTimer === null) gestureState = null
+      return
+    }
+    gesture.currentZoom = nextZoom
+
+    // GPU-accelerated transform — no DOM reflow regardless of SVG complexity.
+    const scale = gesture.currentZoom / gesture.baseZoom
+    pageEl.style.transform = `scale(${scale})`
+    pageEl.style.transformOrigin = `${gesture.originX}px ${gesture.originY}px`
+
+    // Debounce the layout commit until the gesture settles.
+    if (commitTimer !== null) {
+      clearTimeout(commitTimer)
+    }
+    commitTimer = setTimeout(commitZoom, ZOOM_COMMIT_DELAY_MS)
+  }
+
+  const handleWheel = (e: WheelEvent) => {
+    if (!e.ctrlKey && !e.metaKey) return
+
+    e.preventDefault()
+    const pageEl = getPage()
+    if (!pageEl) return
+
+    // Start a new gesture on the first wheel event.
+    if (!gestureState) {
+      const store = usePreviewStore.getState()
+      const baseZoom = store.fitMode === 'custom'
+        ? store.zoom
+        : getCurrentVisualZoomPercent(pageEl)
+      const pageRect = pageEl.getBoundingClientRect()
+      gestureState = {
+        baseZoom,
+        currentZoom: baseZoom,
+        originX: e.clientX - pageRect.left,
+        originY: e.clientY - pageRect.top,
+        anchorClientX: e.clientX,
+        anchorClientY: e.clientY,
+      }
+    }
+
+    pendingWheelDelta += -e.deltaY * WHEEL_ZOOM_SENSITIVITY
+    if (zoomFrame !== null) return
+    zoomFrame = requestAnimationFrame(flushPendingZoom)
+  }
+
+  el.addEventListener('wheel', handleWheel, { passive: false })
+  return () => {
+    el.removeEventListener('wheel', handleWheel)
+    const page = getPage()
+    if (gestureState && page) {
+      const state = usePreviewStore.getState()
+      applyZoomStyle(page, state.fitMode, state.zoom)
+    }
+    if (zoomFrame !== null) {
+      cancelAnimationFrame(zoomFrame)
+      zoomFrame = null
+    }
+    if (commitTimer !== null) {
+      clearTimeout(commitTimer)
+      commitTimer = null
+    }
+    pendingWheelDelta = 0
+    gestureState = null
+  }
+}
+
 export function PreviewPanel() {
   const { status, svg, vectorData, diagnostics, pageDimensions, totalPages } = useCompileStore(
     useShallow((s) => ({
@@ -1341,10 +1459,6 @@ export function PreviewPanel() {
   const scrollRef = useRef<HTMLDivElement>(null)
   const previewPageRef = useRef<HTMLDivElement>(null)
   const scrollPageFrameRef = useRef<number | null>(null)
-  const wheelZoomFrameRef = useRef<number | null>(null)
-  const wheelPendingDeltaRef = useRef(0)
-  const zoomGestureRef = useRef<ZoomGestureState | null>(null)
-  const commitZoomTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const suppressPreviewClickRef = useRef(false)
   const suppressPreviewClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const linkClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -1361,44 +1475,16 @@ export function PreviewPanel() {
   const hasPreview = resolvedRenderMode === 'canvas' ? hasCanvas : hasSvg
   const interactiveSvg = resolvedRenderMode === 'svg' && hasSvg
 
-  // Compiles skip the full-document SVG render unless the resolved mode was
-  // 'svg' at compile time. When the user switches to SVG and the current
-  // result lacks it, trigger one recompile; the compiling state shows while
-  // it runs.
-  const svgCompileRequestedRef = useRef(false)
-  useEffect(() => {
-    if (resolvedRenderMode !== 'svg' || hasSvg) {
-      svgCompileRequestedRef.current = false
-      return
-    }
-    if (svgCompileRequestedRef.current) return
-    if (vectorData === null) return
-    svgCompileRequestedRef.current = true
-    const source = useEditorStore.getState().source
-    const currentPath = useProjectStore.getState().currentFilePath
-    void forceCompile(source, currentPath)
-  }, [resolvedRenderMode, hasSvg, vectorData])
-
-  useEffect(() => {
-    const currentPage = usePreviewStore.getState().currentPage
-    const clampedPage = Math.min(Math.max(currentPage, 1), Math.max(totalPages, 1))
-    if (clampedPage !== currentPage) setCurrentPage(clampedPage)
-  }, [totalPages, pageDimensions, setCurrentPage])
-
-  useEffect(() => {
+  const attachPanel = useCallback(() => {
+    const stopResults = bindPreviewResults()
     return () => {
-      if (suppressPreviewClickTimerRef.current) {
-        clearTimeout(suppressPreviewClickTimerRef.current)
-      }
-      if (linkClickTimerRef.current) {
-        clearTimeout(linkClickTimerRef.current)
-      }
-      if (panStateRef.current?.phase === 'pressed') {
-        clearTimeout(panStateRef.current.timer)
-      }
-      if (commitZoomTimeoutRef.current) {
-        clearTimeout(commitZoomTimeoutRef.current)
-      }
+      stopResults()
+      if (suppressPreviewClickTimerRef.current) clearTimeout(suppressPreviewClickTimerRef.current)
+      if (linkClickTimerRef.current) clearTimeout(linkClickTimerRef.current)
+      if (panStateRef.current?.phase === 'pressed') clearTimeout(panStateRef.current.timer)
+      panStateRef.current = null
+      suppressPreviewClickRef.current = false
+      longPressTriggeredRef.current = false
     }
   }, [])
 
@@ -1519,34 +1605,29 @@ export function PreviewPanel() {
     handleDoubleClick(e)
   }, [handleDoubleClick])
 
-  useEffect(() => {
-    const pageEl = previewPageRef.current
-    if (!pageEl || !hasPreview) return
-
-    const applyCurrentZoom = () => {
-      const state = usePreviewStore.getState()
-      applyZoomStyle(pageEl, state.fitMode, state.zoom)
-    }
-
-    applyCurrentZoom()
-
-    const unsubscribe = usePreviewStore.subscribe((state, prevState) => {
-      if (state.fitMode === prevState.fitMode && state.zoom === prevState.zoom) return
-      applyZoomStyle(pageEl, state.fitMode, state.zoom)
+  const attachPage = useCallback((page: HTMLDivElement | null) => {
+    if (!page) return
+    previewPageRef.current = page
+    const { fitMode, zoom } = usePreviewStore.getState()
+    applyZoomStyle(page, fitMode, zoom)
+    const unsubscribe = usePreviewStore.subscribe((next, previous) => {
+      if (next.fitMode !== previous.fitMode || next.zoom !== previous.zoom) {
+        applyZoomStyle(page, next.fitMode, next.zoom)
+      }
     })
+    return () => {
+      unsubscribe()
+      previewPageRef.current = null
+    }
+  }, [])
 
-    return unsubscribe
-  }, [hasPreview])
-
-  // Track current page based on scroll position relative to page breaks
-  useEffect(() => {
-    const el = scrollRef.current
-    const pageEl = previewPageRef.current
-    if (!el || !pageEl || !hasPreview || cumulativeRatios.length <= 1) return
-
+  const trackPage = useCallback(() => {
+    if (scrollPageFrameRef.current !== null || cumulativeRatios.length <= 1) return
     const updateCurrentPageFromScroll = () => {
       scrollPageFrameRef.current = null
-
+      const el = scrollRef.current
+      const pageEl = previewPageRef.current
+      if (!el || !pageEl) return
       const totalHeight = pageEl.offsetHeight
       if (totalHeight === 0) return
 
@@ -1567,21 +1648,28 @@ export function PreviewPanel() {
       }
     }
 
-    const handleScroll = () => {
-      if (scrollPageFrameRef.current !== null) return
-      scrollPageFrameRef.current = requestAnimationFrame(updateCurrentPageFromScroll)
-    }
+    scrollPageFrameRef.current = requestAnimationFrame(updateCurrentPageFromScroll)
+  }, [cumulativeRatios, setCurrentPage])
 
-    handleScroll()
-    el.addEventListener('scroll', handleScroll, { passive: true })
+  const attachViewport = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return
+    scrollRef.current = el
+    const stopZoom = bindWheelZoom(el, () => previewPageRef.current, resolvedRenderMode)
     return () => {
-      el.removeEventListener('scroll', handleScroll)
-      if (scrollPageFrameRef.current !== null) {
-        cancelAnimationFrame(scrollPageFrameRef.current)
-        scrollPageFrameRef.current = null
-      }
+      stopZoom()
+      scrollRef.current = null
     }
-  }, [hasPreview, cumulativeRatios, setCurrentPage])
+  }, [resolvedRenderMode])
+
+  // New dimensions need a fresh scroll measurement. Keep an in-progress
+  // wheel gesture attached to the viewport across those measurements.
+  const measurePages = useCallback(() => {
+    trackPage()
+    return () => {
+      if (scrollPageFrameRef.current !== null) cancelAnimationFrame(scrollPageFrameRef.current)
+      scrollPageFrameRef.current = null
+    }
+  }, [trackPage])
 
   // Scroll to a page break position when navigating
   const scrollToPage = useCallback((page: number) => {
@@ -1597,115 +1685,8 @@ export function PreviewPanel() {
     el.scrollTo({ top: targetY, behavior: 'smooth' })
   }, [cumulativeRatios])
 
-  // Intercept pinch-to-zoom (trackpad) and Ctrl+scroll.
-  // Uses GPU-accelerated `transform: scale()` during the gesture (zero reflow),
-  // then commits to layout-based `width` once the gesture settles.
-  useEffect(() => {
-    const el = scrollRef.current
-    if (!el) return
-
-    const commitZoom = () => {
-      commitZoomTimeoutRef.current = null
-      const gesture = zoomGestureRef.current
-      const pageEl = previewPageRef.current
-      const scrollEl = scrollRef.current
-      if (!gesture || !pageEl || !scrollEl) return
-
-      const finalZoom = gesture.currentZoom
-      zoomGestureRef.current = null
-
-      // Capture anchor while transform is still applied — the transform-origin
-      // point stays at the original cursor viewport position.
-      const anchorEl = resolvedRenderMode === 'canvas'
-        ? getCanvasAnchorElement(pageEl, gesture.anchorClientX, gesture.anchorClientY)
-        : pageEl
-      const anchor = captureZoomAnchor(
-        scrollEl, anchorEl, gesture.anchorClientX, gesture.anchorClientY,
-      )
-
-      // setZoom triggers applyZoomStyle which clears the transform and sets
-      // layout-based width.
-      usePreviewStore.getState().setZoom(finalZoom)
-
-      if (anchor) {
-        void scrollEl.offsetHeight
-        restoreZoomAnchor(scrollEl, pageEl, anchor)
-      }
-    }
-
-    const flushPendingZoom = () => {
-      wheelZoomFrameRef.current = null
-      const pendingDelta = wheelPendingDeltaRef.current
-      wheelPendingDeltaRef.current = 0
-      if (pendingDelta === 0) return
-
-      const gesture = zoomGestureRef.current
-      const pageEl = previewPageRef.current
-      if (!gesture || !pageEl) return
-
-      const nextZoom = clampZoom(gesture.currentZoom + pendingDelta)
-      if (nextZoom === gesture.currentZoom) return
-      gesture.currentZoom = nextZoom
-
-      // GPU-accelerated transform — no DOM reflow regardless of SVG complexity.
-      const scale = gesture.currentZoom / gesture.baseZoom
-      pageEl.style.transform = `scale(${scale})`
-      pageEl.style.transformOrigin = `${gesture.originX}px ${gesture.originY}px`
-
-      // Debounce the layout commit until the gesture settles.
-      if (commitZoomTimeoutRef.current !== null) {
-        clearTimeout(commitZoomTimeoutRef.current)
-      }
-      commitZoomTimeoutRef.current = setTimeout(commitZoom, ZOOM_COMMIT_DELAY_MS)
-    }
-
-    const handleWheel = (e: WheelEvent) => {
-      if (!e.ctrlKey && !e.metaKey) return
-
-      e.preventDefault()
-      const pageEl = previewPageRef.current
-      if (!pageEl) return
-
-      // Start a new gesture on the first wheel event.
-      if (!zoomGestureRef.current) {
-        const store = usePreviewStore.getState()
-        const baseZoom = store.fitMode === 'custom'
-          ? store.zoom
-          : getCurrentVisualZoomPercent(pageEl)
-        const pageRect = pageEl.getBoundingClientRect()
-        zoomGestureRef.current = {
-          baseZoom,
-          currentZoom: baseZoom,
-          originX: e.clientX - pageRect.left,
-          originY: e.clientY - pageRect.top,
-          anchorClientX: e.clientX,
-          anchorClientY: e.clientY,
-        }
-      }
-
-      wheelPendingDeltaRef.current += -e.deltaY * WHEEL_ZOOM_SENSITIVITY
-      if (wheelZoomFrameRef.current !== null) return
-      wheelZoomFrameRef.current = requestAnimationFrame(flushPendingZoom)
-    }
-
-    el.addEventListener('wheel', handleWheel, { passive: false })
-    return () => {
-      el.removeEventListener('wheel', handleWheel)
-      if (wheelZoomFrameRef.current !== null) {
-        cancelAnimationFrame(wheelZoomFrameRef.current)
-        wheelZoomFrameRef.current = null
-      }
-      if (commitZoomTimeoutRef.current !== null) {
-        clearTimeout(commitZoomTimeoutRef.current)
-        commitZoomTimeoutRef.current = null
-      }
-      wheelPendingDeltaRef.current = 0
-      zoomGestureRef.current = null
-    }
-  }, [resolvedRenderMode])
-
   return (
-    <div {...stylex.props(styles.element6)} style={{ containerType: 'inline-size' }}>
+    <div ref={attachPanel} {...stylex.props(styles.element6)} style={{ containerType: 'inline-size' }}>
       <PreviewToolbar onNavigate={scrollToPage} />
       {hasPreview && status === 'error' && (
         <div role="status" className="preview-stale">
@@ -1714,7 +1695,8 @@ export function PreviewPanel() {
       )}
 
       <div
-        ref={scrollRef}
+        ref={attachViewport}
+        onScroll={trackPage}
         {...stylex.props(styles.element7)}
         onPointerDown={handlePanStart}
         onPointerMove={handlePanMove}
@@ -1745,6 +1727,7 @@ export function PreviewPanel() {
         {/* Preview surface */}
         {hasPreview && (
           <div
+            ref={measurePages}
             {...stylex.props(styles.element11)}
             style={{
               padding: '32px 24px',
@@ -1752,7 +1735,7 @@ export function PreviewPanel() {
             }}
           >
             <div
-              ref={previewPageRef}
+              ref={attachPage}
               className="preview-page"
               onClick={interactiveSvg ? handlePreviewClick : undefined}
               onDoubleClick={interactiveSvg ? handlePreviewDoubleClick : undefined}
@@ -1850,8 +1833,7 @@ export function PreviewPanel() {
 
         {/* Page click toast */}
         {clickToast && (
-          <div
-            role="status"
+          <PreviewNotice key={clickToast.id} duration={PREVIEW_CLICK_TOAST_DURATION_MS}
             style={{
               position: 'absolute',
               top: '12px',
@@ -1869,8 +1851,8 @@ export function PreviewPanel() {
               zIndex: 10,
             }}
           >
-            {clickToast}
-          </div>
+            AREA ~ Ln {clickToast.line}
+          </PreviewNotice>
         )}
       </div>
 

@@ -7,7 +7,7 @@ import { useProjectStore } from '@/stores/project-store'
 import type { PageSize } from '@/stores/settings-store'
 import { forceCompile } from '@/lib/compile-manager'
 import { autoPageSizeLabel } from '@/lib/locale-paper'
-import { useModalA11y } from '@/components/ui/context-menu'
+import { useDialogRef } from '@/components/ui/dialog'
 
 type Theme = 'light' | 'dark' | 'system'
 
@@ -206,7 +206,6 @@ export function SettingsModal() {
   })))
 
   const backdropRef = useRef<HTMLDivElement>(null)
-  const panelRef = useRef<HTMLDivElement>(null)
 
   const handleClose = useCallback(() => setOpen(false), [setOpen])
   const forceRecompile = useCallback(() => {
@@ -228,7 +227,7 @@ export function SettingsModal() {
     forceRecompile()
   }, [forceRecompile, setPageSize])
 
-  useModalA11y(panelRef, open, handleClose)
+  const panelRef = useDialogRef(handleClose)
 
   if (!open) return null
 

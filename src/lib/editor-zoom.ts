@@ -50,6 +50,12 @@ export function createWheelZoomAccumulator() {
 }
 
 type BadgeListener = (label: string | null) => void
+let currentBadge: string | null = null
+
+export function getZoomBadge() {
+  return currentBadge
+}
+
 const badgeListeners = new Set<BadgeListener>()
 let badgeTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -62,10 +68,12 @@ export function subscribeZoomBadge(listener: BadgeListener): () => void {
 
 export function showEditorZoomBadge(size: number): void {
   const label = `${size}px`
+  currentBadge = label
   for (const listener of badgeListeners) listener(label)
   if (badgeTimer) clearTimeout(badgeTimer)
   badgeTimer = setTimeout(() => {
     badgeTimer = null
+    currentBadge = null
     for (const listener of badgeListeners) listener(null)
   }, ZOOM_BADGE_MS)
 }

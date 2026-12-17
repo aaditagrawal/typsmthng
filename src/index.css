@@ -975,6 +975,10 @@ body {
 
 @stylex;
 
+@keyframes preview-page-fade {
+  to { opacity: 0; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after {
     animation: none !important;

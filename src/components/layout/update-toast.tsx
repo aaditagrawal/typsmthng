@@ -1,24 +1,33 @@
 import * as stylex from '@stylexjs/stylex'
-import { useState, useEffect } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import { X, RefreshCw } from 'lucide-react'
 
 type UpdateDetail = { update: () => void }
 
+// The service worker owns the available update. Retain its action until the
+// user acknowledges it, even if React resubscribes in Strict Mode.
+function createUpdateInbox() {
+  let pending: UpdateDetail | null = null
+  return {
+    read: () => pending,
+    subscribe(notify: () => void) {
+      const receive = (event: Event) => {
+        const detail = (event as CustomEvent<UpdateDetail>).detail
+        if (typeof detail?.update !== 'function') return
+        pending = { update: detail.update }
+        notify()
+      }
+      window.addEventListener('sw-update-available', receive)
+      return () => window.removeEventListener('sw-update-available', receive)
+    },
+  }
+}
+
 export function UpdateToast() {
-  // An available update carries its action; dismissed/absent has neither.
-  const [pending, setPending] = useState<UpdateDetail | null>(null)
-
-  useEffect(() => {
-    const handler = (e: Event) => {
-      const detail = (e as CustomEvent<UpdateDetail>).detail
-      if (typeof detail?.update !== 'function') return
-      setPending({ update: detail.update })
-    }
-    window.addEventListener('sw-update-available', handler)
-    return () => window.removeEventListener('sw-update-available', handler)
-  }, [])
-
-  if (!pending) return null
+  const [inbox] = useState(createUpdateInbox)
+  const pending = useSyncExternalStore(inbox.subscribe, inbox.read)
+  const [dismissed, dismiss] = useState<UpdateDetail | null>(null)
+  if (!pending || pending === dismissed) return null
 
   return (
     <div
@@ -34,7 +43,7 @@ export function UpdateToast() {
       <span {...stylex.props(styles.element2)}>New version available</span>
       <button
         onClick={() => {
-          setPending(null)
+          dismiss(pending)
           pending.update()
         }}
         {...stylex.props(styles.element3)}
@@ -44,7 +53,7 @@ export function UpdateToast() {
         Refresh
       </button>
       <button
-        onClick={() => setPending(null)}
+        onClick={() => dismiss(pending)}
         {...stylex.props(styles.element4)}
         style={{ color: 'var(--text-tertiary)' }}
         aria-label="Dismiss update"

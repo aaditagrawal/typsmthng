@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
+import { useState, useRef, useCallback, useMemo } from 'react'
 import { AlignLeft, Download, File, MoonStar, Play, Save, Search, Settings } from 'lucide-react'
 import { useUIStore } from '@/stores/ui-store'
 import { useProjectStore } from '@/stores/project-store'
@@ -9,7 +9,7 @@ import { isImagePath } from '@/lib/file-classification'
 import { searchProjectContent } from '@/lib/content-search'
 import { jumpToFileLocation } from '@/lib/editor-jump'
 import { formatEditorDocument } from '@/lib/format-document'
-import { useModalA11y } from '@/components/ui/context-menu'
+import { useDialogRef } from '@/components/ui/dialog'
 
 const ROW_HEIGHT = 34
 const ROW_OVERSCAN = 8
@@ -41,9 +41,7 @@ function OpenCommandSearch() {
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [scrollTop, setScrollTop] = useState(0)
   const [viewportHeight, setViewportHeight] = useState(300)
-  const inputRef = useRef<HTMLInputElement>(null)
   const backdropRef = useRef<HTMLDivElement>(null)
-  const panelRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
 
   const currentProject = useMemo(
@@ -123,7 +121,7 @@ function OpenCommandSearch() {
     useEditorStore.getState().editorView?.focus()
   }, [setOpen])
 
-  useModalA11y(panelRef, true, close)
+  const panelRef = useDialogRef(close)
 
   const openFile = useCallback(
     (path: string) => {
@@ -151,37 +149,30 @@ function OpenCommandSearch() {
     result.run()
   }, [close, openFile])
 
-  useEffect(() => {
-    const frameId = requestAnimationFrame(() => inputRef.current?.focus())
-    return () => cancelAnimationFrame(frameId)
-  }, [])
-
-  useEffect(() => {
-    const list = listRef.current
+  const observeList = useCallback((list: HTMLDivElement | null) => {
     if (!list) return
-
-    const clampedIndex = filtered.length === 0 ? 0 : Math.min(selectedIndex, filtered.length - 1)
-    const currentTop = clampedIndex * ROW_HEIGHT
-    const currentBottom = currentTop + ROW_HEIGHT
-
-    if (currentTop < list.scrollTop) {
-      list.scrollTop = currentTop
-    } else if (currentBottom > list.scrollTop + list.clientHeight) {
-      list.scrollTop = currentBottom - list.clientHeight
-    }
-  }, [selectedIndex, filtered.length])
-
-  useEffect(() => {
-    const list = listRef.current
-    if (!list) return
-
+    listRef.current = list
     const updateViewport = () => setViewportHeight(list.clientHeight)
     updateViewport()
 
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(updateViewport)
-    observer.observe(list)
-    return () => observer.disconnect()
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(updateViewport)
+    observer?.observe(list)
+    return () => {
+      observer?.disconnect()
+      listRef.current = null
+    }
+  }, [])
+
+  const selectRow = useCallback((index: number) => {
+    setSelectedIndex(index)
+    const list = listRef.current
+    if (!list) return
+    const top = index * ROW_HEIGHT
+    if (top < list.scrollTop) list.scrollTop = top
+    else if (top + ROW_HEIGHT > list.scrollTop + list.clientHeight) {
+      list.scrollTop = Math.max(0, top + ROW_HEIGHT - list.clientHeight)
+    }
+    setScrollTop(list.scrollTop)
   }, [])
 
   const effectiveSelectedIndex = filtered.length === 0
@@ -192,10 +183,10 @@ function OpenCommandSearch() {
     (e: React.KeyboardEvent) => {
       if (e.key === 'ArrowDown') {
         e.preventDefault()
-        setSelectedIndex((index) => Math.min(index + 1, filtered.length - 1))
+        if (filtered.length) selectRow(Math.min(effectiveSelectedIndex + 1, filtered.length - 1))
       } else if (e.key === 'ArrowUp') {
         e.preventDefault()
-        setSelectedIndex((index) => Math.max(index - 1, 0))
+        selectRow(Math.max(effectiveSelectedIndex - 1, 0))
       } else if (e.key === 'Enter') {
         e.preventDefault()
         const result = filtered[effectiveSelectedIndex]
@@ -205,7 +196,7 @@ function OpenCommandSearch() {
         close()
       }
     },
-    [filtered, effectiveSelectedIndex, selectResult, close],
+    [filtered, effectiveSelectedIndex, selectResult, selectRow, close],
   )
 
   const shouldVirtualize = filtered.length > VIRTUALIZE_THRESHOLD
@@ -261,7 +252,7 @@ function OpenCommandSearch() {
           }}
         >
           <input
-            ref={inputRef}
+            data-initial-focus
             type="text"
             role="combobox"
             aria-autocomplete="list"
@@ -274,7 +265,7 @@ function OpenCommandSearch() {
             value={query}
             onChange={(e) => {
               setQuery(e.target.value)
-              setSelectedIndex(0)
+              selectRow(0)
             }}
             style={{
               width: '100%',
@@ -291,7 +282,7 @@ function OpenCommandSearch() {
 
         <div
           id={RESULTS_LIST_ID}
-          ref={listRef}
+          ref={observeList}
           role="listbox"
           aria-label="Command palette results"
           onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
@@ -338,7 +329,7 @@ function OpenCommandSearch() {
                     role="option"
                     aria-selected={isSelected}
                     onClick={() => selectResult(result)}
-                    onMouseEnter={() => setSelectedIndex(index)}
+                    onMouseEnter={() => selectRow(index)}
                     style={{
                       display: 'flex',
                       alignItems: 'center',

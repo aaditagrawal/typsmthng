@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useState } from 'react'
 import type { PageDimension } from '@/lib/compiler'
 import { computePixelPerPt, renderVectorPageToCanvas } from '@/lib/page-renderer'
 
@@ -30,9 +30,6 @@ function CanvasPreviewPage({
   pageIndex: number
   pixelPerPt: number
 }) {
-  const hostRef = useRef<HTMLDivElement>(null)
-  const canvasRef = useRef<HTMLCanvasElement>(null)
-  const lastRenderedKeyRef = useRef<string | null>(null)
   // Without IntersectionObserver support, treat every page as visible.
   const [isVisible, setIsVisible] = useState(() => typeof IntersectionObserver === 'undefined')
   const pageOffset = page.pageOffset ?? pageIndex
@@ -40,8 +37,7 @@ function CanvasPreviewPage({
 
   // Track live visibility so offscreen pages skip repaints on new compiles and
   // re-render lazily when scrolled back into view.
-  useEffect(() => {
-    const host = hostRef.current
+  const observeVisibility = useCallback((host: HTMLDivElement | null) => {
     if (!host || typeof IntersectionObserver === 'undefined') return
 
     const observer = new IntersectionObserver(
@@ -53,20 +49,17 @@ function CanvasPreviewPage({
     return () => observer.disconnect()
   }, [])
 
-  useEffect(() => {
-    const canvas = canvasRef.current
+  const paint = useCallback((canvas: HTMLCanvasElement | null) => {
     if (!canvas) return
 
     // The first pages render eagerly so the initial paint does not wait for
     // the observer's first callback.
-    const eagerInitial = pageIndex < EAGER_RENDER_PAGE_COUNT && lastRenderedKeyRef.current === null
+    const eagerInitial = pageIndex < EAGER_RENDER_PAGE_COUNT && !canvas.dataset.renderKey
     if (!isVisible && !eagerInitial) return
-    if (lastRenderedKeyRef.current === renderKey) return
+    if (canvas.dataset.renderKey === renderKey) return
 
-    lastRenderedKeyRef.current = renderKey
     canvas.dataset.renderKey = renderKey
 
-    let cancelled = false
     void renderVectorPageToCanvas(
       vectorData,
       pageOffset,
@@ -79,22 +72,15 @@ function CanvasPreviewPage({
         renderKey,
       },
     ).catch((err) => {
-      if (lastRenderedKeyRef.current === renderKey) {
-        lastRenderedKeyRef.current = null
-      }
-      if (!cancelled) {
-        console.error(`Failed to render canvas preview page ${pageIndex + 1}:`, err)
-      }
+      if (canvas.dataset.renderKey !== renderKey) return
+      delete canvas.dataset.renderKey
+      if (canvas.isConnected) console.error('Failed to render canvas preview page', pageIndex + 1, err)
     })
-
-    return () => {
-      cancelled = true
-    }
   }, [isVisible, renderKey, vectorData, pageOffset, pixelPerPt, pageIndex, page.width, page.height])
 
   return (
     <div
-      ref={hostRef}
+      ref={observeVisibility}
       className="canvas-preview-page"
       data-page-index={pageIndex}
       style={{
@@ -107,7 +93,7 @@ function CanvasPreviewPage({
       <canvas
         role="img"
         aria-label={`Preview page ${pageIndex + 1}`}
-        ref={canvasRef}
+        ref={paint}
         style={{
           display: 'block',
           width: '100%',
@@ -125,12 +111,10 @@ export function CanvasPreviewSurface({
   vectorData: Uint8Array
   pageDimensions: PageDimension[]
 }) {
-  const containerRef = useRef<HTMLDivElement>(null)
   const [surfaceWidth, setSurfaceWidth] = useState(0)
   const [devicePixelRatio, setDevicePixelRatio] = useState(() => window.devicePixelRatio || 1)
 
-  useEffect(() => {
-    const el = containerRef.current
+  const observeSurface = useCallback((el: HTMLDivElement | null) => {
     if (!el) return
 
     const measure = () => {
@@ -162,7 +146,7 @@ export function CanvasPreviewSurface({
 
   return (
     <div
-      ref={containerRef}
+      ref={observeSurface}
       style={{
         display: 'flex',
         flexDirection: 'column',

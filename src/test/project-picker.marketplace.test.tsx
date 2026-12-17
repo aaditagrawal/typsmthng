@@ -88,6 +88,19 @@ describe('ProjectPicker marketplace', () => {
     expect(useProjectStore.getState().projects).toHaveLength(1)
   })
 
+  it('focuses marketplace search and restores the trigger on Escape', () => {
+    render(<ProjectPicker onShowGuide={() => {}} />)
+    fireEvent.click(screen.getByTestId('template-init-reveal-button'))
+    const opener = screen.getByTestId('marketplace-open-button')
+    opener.focus()
+    fireEvent.click(opener)
+    const search = screen.getByTestId('marketplace-search-input')
+    expect(search).toHaveFocus()
+    fireEvent.keyDown(search, { key: 'Escape' })
+    expect(screen.queryByTestId('marketplace-modal')).not.toBeInTheDocument()
+    expect(opener).toHaveFocus()
+  })
+
   it('opens marketplace modal and imports built-in starter', async () => {
     render(<ProjectPicker onShowGuide={() => {}} />)
 

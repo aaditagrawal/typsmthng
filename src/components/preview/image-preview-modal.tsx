@@ -1,8 +1,8 @@
-import { useEffect, useState, useCallback, useRef } from 'react'
+import { useCallback } from 'react'
 import { X } from 'lucide-react'
 import { useUIStore } from '@/stores/ui-store'
 import { useProjectStore } from '@/stores/project-store'
-import { useModalA11y } from '@/components/ui/context-menu'
+import { useDialogRef } from '@/components/ui/dialog'
 import { basename } from '@/lib/paths'
 
 function getMimeType(path: string): string {
@@ -29,53 +29,28 @@ function getMimeType(path: string): string {
 export function ImagePreviewModal() {
   const imagePreviewPath = useUIStore((s) => s.imagePreviewPath)
   const setImagePreviewPath = useUIStore((s) => s.setImagePreviewPath)
-  const [blobUrl, setBlobUrl] = useState<string | null>(null)
-  const panelRef = useRef<HTMLDivElement>(null)
 
   const close = useCallback(() => setImagePreviewPath(null), [setImagePreviewPath])
 
-  useModalA11y(panelRef, Boolean(imagePreviewPath), close)
+  const panelRef = useDialogRef(close)
 
-  // Create/cleanup blob URL for binary images
-  useEffect(() => {
-    let createdUrl: string | null = null
+  const file = useProjectStore((s) => imagePreviewPath
+    ? s.getCurrentProject()?.files.find((f) => f.path === imagePreviewPath)
+    : undefined)
+  const bytes = file?.isBinary ? file.binaryData : undefined
+  const imageRef = useCallback((image: HTMLImageElement | null) => {
+    if (!image || !bytes || !imagePreviewPath) return
+    const blob = new Blob([new Uint8Array(bytes)], { type: getMimeType(imagePreviewPath) })
+    const url = URL.createObjectURL(blob)
+    image.src = url
+    return () => URL.revokeObjectURL(url)
+  }, [bytes, imagePreviewPath])
 
-    if (!imagePreviewPath) {
-      setBlobUrl(null)
-    } else {
-      const project = useProjectStore.getState().getCurrentProject()
-      const file = project?.files.find((f) => f.path === imagePreviewPath)
-
-      if (file?.isBinary && file.binaryData) {
-        const mime = getMimeType(imagePreviewPath)
-        const blob = new Blob([new Uint8Array(file.binaryData)], { type: mime })
-        createdUrl = URL.createObjectURL(blob)
-        setBlobUrl(createdUrl)
-      } else {
-        setBlobUrl(null)
-      }
-    }
-
-    return () => {
-      if (createdUrl) URL.revokeObjectURL(createdUrl)
-    }
-  }, [imagePreviewPath])
-
-  if (!imagePreviewPath) return null
-
-  const project = useProjectStore.getState().getCurrentProject()
-  const file = project?.files.find((f) => f.path === imagePreviewPath)
-  if (!file) return null
-
+  if (!imagePreviewPath || !file) return null
   const filename = basename(imagePreviewPath) || imagePreviewPath
-  const isSvg = /\.svg$/i.test(imagePreviewPath)
-
-  let imgSrc: string | null = null
-  if (isSvg && !file.isBinary && file.content) {
-    imgSrc = `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(file.content)))}`
-  } else if (blobUrl) {
-    imgSrc = blobUrl
-  }
+  const imgSrc = !file.isBinary && /\.svg$/i.test(imagePreviewPath) && file.content
+    ? `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(file.content)))}`
+    : undefined
 
   return (
     <div
@@ -150,8 +125,9 @@ export function ImagePreviewModal() {
       </div>
 
       {/* Image */}
-      {imgSrc ? (
+      {imgSrc || bytes ? (
         <img
+          ref={imageRef}
           src={imgSrc}
           alt={filename}
           onClick={(e) => e.stopPropagation()}

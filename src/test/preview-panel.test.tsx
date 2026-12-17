@@ -1,3 +1,4 @@
+import { StrictMode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { PreviewPanel } from '@/components/preview/preview-panel'
@@ -119,6 +120,24 @@ describe('PreviewPanel svg-on-demand', () => {
     render(<PreviewPanel />)
 
     await waitFor(() => expect(forceCompileMock).toHaveBeenCalledTimes(1))
+  })
+
+  it('keeps one live mode subscription and retires queued work when the panel closes', async () => {
+    useCompileStore.getState().setSvgResult(null, new Uint8Array([1]), [{ width: 600, height: 800 }])
+    const view = render(<StrictMode><PreviewPanel /></StrictMode>)
+    await act(async () => {
+      usePreviewStore.getState().setRenderMode('svg')
+      usePreviewStore.getState().setRenderMode('canvas')
+      usePreviewStore.getState().setRenderMode('svg')
+    })
+    expect(forceCompileMock).toHaveBeenCalledTimes(1)
+    act(() => {
+      usePreviewStore.getState().setRenderMode('canvas')
+      usePreviewStore.getState().setRenderMode('svg')
+      view.unmount()
+    })
+    await Promise.resolve()
+    expect(forceCompileMock).toHaveBeenCalledTimes(1)
   })
 
   it('does not recompile when svg is already available', async () => {

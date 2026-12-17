@@ -1,3 +1,4 @@
+import { Profiler } from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useUIStore } from '@/stores/ui-store'
@@ -27,6 +28,21 @@ describe('FileTree', () => {
       currentFilePath: '/main.typ',
       hasSelectedProject: true,
     })
+  })
+
+  it('skips text-only updates but refreshes rows when a path changes', () => {
+    const onRender = vi.fn()
+    render(<Profiler id="file-tree" onRender={onRender}><FileTree /></Profiler>)
+    onRender.mockClear()
+    const project = makeProject()
+    project.files[0].content = 'revised'
+    act(() => useProjectStore.setState({ projects: [project] }))
+    expect(onRender).not.toHaveBeenCalled()
+    act(() => useProjectStore.setState({
+      projects: [{ ...project, files: [{ ...project.files[0], path: '/changed.typ' }] }],
+    }))
+    expect(screen.getByRole('button', { name: 'changed.typ' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'main.typ' })).not.toBeInTheDocument()
   })
 
   it('labels the search input for assistive tech', () => {

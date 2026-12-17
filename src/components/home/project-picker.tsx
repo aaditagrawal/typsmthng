@@ -1,9 +1,11 @@
 import * as stylex from '@stylexjs/stylex'
-import { useState, useRef, useEffect, useMemo } from 'react'
+import { useState, useRef, useCallback, useMemo, useSyncExternalStore } from 'react'
 import { useProjectStore, type Project } from '@/stores/project-store'
 import { useSettingsStore } from '@/stores/settings-store'
 import { useUIStore } from '@/stores/ui-store'
-import { ContextMenu, useModalA11y, type ContextMenuAction } from '@/components/ui/context-menu'
+import { useDialogRef } from '@/components/ui/dialog'
+import { focusAndSelect } from '@/components/ui/input-focus'
+import { ContextMenu, type ContextMenuAction } from '@/components/ui/context-menu'
 import { BookOpen, Check, Download, FileArchive, FileText, FileUp, FolderOpen, FolderPlus, FolderUp, Loader2, Monitor, Moon, MoreHorizontal, Pencil, Plus, Store, Sun, Terminal, Trash2, Upload, X } from 'lucide-react'
 import { runInitCommand } from '@/lib/template-init'
 import {
@@ -26,10 +28,43 @@ type TemplateInitState =
   | { status: 'error'; message: string }
 
 type MarketplaceState =
-  | { status: 'idle' }
-  | { status: 'searching'; query: string }
-  | { status: 'success'; query: string; results: UniverseMarketplacePackage[] }
-  | { status: 'error'; query: string; message: string }
+  | { status: 'idle' | 'searching' }
+  | { status: 'success'; results: UniverseMarketplacePackage[] }
+  | { status: 'error'; message: string }
+
+// Each query owns one subscription. Closing the marketplace or changing the
+// query cancels its debounce and retires any response already in flight.
+function createMarketplaceRequest(query: string) {
+  const enabled = query.length >= MIN_MARKETPLACE_QUERY_LENGTH
+  let result: MarketplaceState = { status: enabled ? 'searching' : 'idle' }
+  return {
+    read: () => result,
+    subscribe(notify: () => void) {
+      if (!enabled) return () => {}
+      let active = true
+      const publish = (value: MarketplaceState) => {
+        if (!active) return
+        result = value
+        notify()
+      }
+      const timer = setTimeout(() => {
+        void searchUniverseMarketplace(query).then(
+          (results) => publish({ status: 'success', results }),
+          (err) => publish({ status: 'error', message: err instanceof Error ? err.message : 'Failed to fetch marketplace packages' }),
+        )
+      }, 160)
+      return () => {
+        active = false
+        clearTimeout(timer)
+      }
+    },
+  }
+}
+
+function useMarketplaceSearch(query: string) {
+  const request = useMemo(() => createMarketplaceRequest(query), [query])
+  return useSyncExternalStore(request.subscribe, request.read)
+}
 
 type LatexImportState =
   | { status: 'idle' }
@@ -147,14 +182,6 @@ function ProjectCard({
   >({ status: 'idle' })
   const editing = mode.status === 'renaming'
   const confirmDelete = mode.status === 'confirm-delete'
-  const inputRef = useRef<HTMLInputElement>(null)
-
-  useEffect(() => {
-    if (editing) {
-      inputRef.current?.focus()
-      inputRef.current?.select()
-    }
-  }, [editing])
 
   const fileCount = project.files.filter((f) => !f.path.endsWith('/.folder') && !isHiddenInternalPath(f.path)).length
 
@@ -279,7 +306,7 @@ function ProjectCard({
           )}
           {editing ? (
             <input
-              ref={inputRef}
+              ref={focusAndSelect}
               value={mode.draft}
               onChange={(e) => setMode({ status: 'renaming', draft: e.target.value })}
               onBlur={commitRename}
@@ -494,17 +521,10 @@ export function ProjectPicker({
   const [showTemplateInit, setShowTemplateInit] = useState(false)
   const [marketplaceOpen, setMarketplaceOpen] = useState(false)
   const [marketplaceQuery, setMarketplaceQuery] = useState('')
-  const [marketplaceState, setMarketplaceState] = useState<MarketplaceState>({ status: 'idle' })
-  const marketplaceSearchable = marketplaceQuery.trim().length >= MIN_MARKETPLACE_QUERY_LENGTH
-  const currentMarketplaceState = !marketplaceSearchable
-    ? { status: 'idle' } as const
-    : marketplaceState.status !== 'idle' && marketplaceState.query === marketplaceQuery.trim()
-    ? marketplaceState
-    : { status: 'searching', query: marketplaceQuery.trim() } as const
+  const currentMarketplaceState = useMarketplaceSearch(marketplaceOpen ? marketplaceQuery.trim() : '')
   const marketplaceBusy = currentMarketplaceState.status === 'searching'
   const marketplaceError = currentMarketplaceState.status === 'error' ? currentMarketplaceState.message : null
   const marketplaceResults = currentMarketplaceState.status === 'success' ? currentMarketplaceState.results : []
-  const newInputRef = useRef<HTMLInputElement>(null)
   const latexFileInputRef = useRef<HTMLInputElement>(null)
   const latexFolderInputRef = useRef<HTMLInputElement>(null)
   const latexZipInputRef = useRef<HTMLInputElement>(null)
@@ -521,55 +541,21 @@ export function ProjectPicker({
   const importAllResult = importAllState.status === 'success' ? importAllState.message : null
   const importAllError = importAllState.status === 'error' ? importAllState.message : null
   const [selectionMode, setSelectionMode] = useState(false)
-  const [selectedProjectIds, setSelectedProjectIds] = useState<string[]>([])
+  const [selection, setSelectedProjectIds] = useState<string[]>([])
+  const selectedProjectIds = useMemo(() => {
+    const ids = new Set(projects.map((project) => project.id))
+    return selection.filter((id) => ids.has(id))
+  }, [projects, selection])
   const [workspaceSheetOpen, setWorkspaceSheetOpen] = useState(false)
   const [workspaceName, setWorkspaceName] = useState('')
   const [workspaceActionError, setWorkspaceActionError] = useState<string | null>(null)
   const [workspaceQuickAddOpen, setWorkspaceQuickAddOpen] = useState(false)
   const [workspaceContextMenu, setWorkspaceContextMenu] = useState<{ workspaceId: string; x: number; y: number } | null>(null)
-  const workspaceSheetRef = useRef<HTMLDivElement>(null)
-  const marketplaceModalRef = useRef<HTMLDivElement>(null)
+  const closeSheet = useCallback(() => setWorkspaceSheetOpen(false), [])
+  const closeMarketplace = useCallback(() => setMarketplaceOpen(false), [])
+  const workspaceSheetRef = useDialogRef(closeSheet)
+  const marketplaceModalRef = useDialogRef(closeMarketplace)
   const builtInTemplates = listBuiltInTemplates()
-
-  useEffect(() => {
-    if (showNewInput) {
-      newInputRef.current?.focus()
-    }
-  }, [showNewInput])
-
-  useModalA11y(workspaceSheetRef, workspaceSheetOpen, () => setWorkspaceSheetOpen(false))
-  useModalA11y(marketplaceModalRef, marketplaceOpen, () => setMarketplaceOpen(false))
-
-  useEffect(() => {
-    if (!marketplaceOpen) return
-
-    const query = marketplaceQuery.trim()
-    if (query.length < MIN_MARKETPLACE_QUERY_LENGTH) return
-
-    let cancelled = false
-
-    const timer = setTimeout(() => {
-      setMarketplaceState({ status: 'searching', query })
-      void searchUniverseMarketplace(query)
-        .then((results) => {
-          if (cancelled) return
-          setMarketplaceState({ status: 'success', query, results })
-        })
-        .catch((err) => {
-          if (cancelled) return
-          setMarketplaceState({ status: 'error', query, message: err instanceof Error ? err.message : 'Failed to fetch marketplace packages' })
-        })
-    }, 160)
-
-    return () => {
-      cancelled = true
-      clearTimeout(timer)
-    }
-  }, [marketplaceOpen, marketplaceQuery])
-
-  useEffect(() => {
-    setSelectedProjectIds((current) => current.filter((id) => projects.some((project) => project.id === id)))
-  }, [projects])
 
   const quickInitCommands = [
     { label: 'IEEE Journal', command: 'typst init @preview/charged-ieee' },
@@ -1199,7 +1185,8 @@ export function ProjectPicker({
             <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginBottom: '10px' }}>
               <input
                 value={marketplaceQuery}
-                onFocus={() => setMarketplaceOpen(true)}
+                onClick={() => setMarketplaceOpen(true)}
+                onKeyDown={(event) => { if (event.key === 'Enter') setMarketplaceOpen(true) }}
                 onChange={(event) => { setMarketplaceQuery(event.target.value); setMarketplaceOpen(true) }}
                 aria-label="Search templates"
                 placeholder="Search templates (ieee, acm, thesis...)"
@@ -1487,7 +1474,7 @@ export function ProjectPicker({
                 Project name
               </div>
               <input
-                ref={newInputRef}
+                autoFocus
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
                 onBlur={handleCreate}
@@ -1802,6 +1789,7 @@ export function ProjectPicker({
               </div>
               <input
                 data-testid="marketplace-search-input"
+                data-initial-focus
                 value={marketplaceQuery}
                 onChange={(event) => setMarketplaceQuery(event.target.value)}
                 aria-label="Search Typst Universe packages"
