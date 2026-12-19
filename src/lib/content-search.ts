@@ -1,6 +1,10 @@
-import { isHiddenInternalPath } from '@/lib/file-index'
+import { isHiddenInternalPath } from './file-index.ts'
 
 export const CONTENT_SEARCH_LIMIT = 80
+
+export function searchColumnOffset(line: string, column: number): number {
+  return Math.min(Math.max(1, column), line.length + 1) - 1
+}
 
 export interface ContentSearchFile {
   path: string

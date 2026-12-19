@@ -39,6 +39,23 @@ describe('project content search', () => {
     )).toHaveLength(CONTENT_SEARCH_LIMIT)
   })
 
+  it('returns no matches with a zero limit', () => {
+    expect(searchProjectContent(files, 'needle', { limit: 0 })).toEqual([])
+  })
+
+  it.each(['İ', '😀', '😀İ'])('jumps to the original match after %s', (prefix) => {
+    const content = `first\n${prefix}X`
+    const [hit] = searchProjectContent([{ path: '/main.typ', content, isBinary: false }], 'x')
+    const view = new EditorView({ state: EditorState.create({ doc: content }) })
+    try {
+      revealPosition(view, hit.line, hit.column)
+      expect(view.state.selection.main.head).toBe(content.indexOf('X'))
+      expect(hit.column).toBe([...prefix].length + 1)
+    } finally {
+      view.destroy()
+    }
+  })
+
   it('counts columns in Unicode characters', () => {
     expect(searchProjectContent(
       [{ path: '/main.typ', content: 'é needle', isBinary: false }],
@@ -49,7 +66,7 @@ describe('project content search', () => {
   it('preserves line boundaries and Unicode offsets and refreshes edited content', () => {
     const file = { path: '/main.typ', content: 'İ\n😀 İ needle needle\n\tlast NEEDLE\n', isBinary: false }
     expect(searchProjectContent([file], 'needle')).toEqual([
-      { path: '/main.typ', line: 2, column: 6, preview: '😀 İ needle needle' },
+      { path: '/main.typ', line: 2, column: 5, preview: '😀 İ needle needle' },
       { path: '/main.typ', line: 3, column: 7, preview: 'last NEEDLE' },
     ])
     expect(searchProjectContent([file], 'needle\nlast')).toEqual([])
@@ -66,7 +83,7 @@ describe('project content search', () => {
     const file = { path: '/large.typ', content: `first target\n${'padding\n'.repeat(2000)}İ 😀 target`, isBinary: false }
     expect(searchProjectContent([file], 'target')).toEqual([
       { path: file.path, line: 1, column: 7, preview: 'first target' },
-      { path: file.path, line: 2002, column: 6, preview: 'İ 😀 target' },
+      { path: file.path, line: 2002, column: 5, preview: 'İ 😀 target' },
     ])
     expect(searchProjectContent([file], 'absent')).toEqual([])
   })

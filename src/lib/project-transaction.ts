@@ -1,4 +1,5 @@
 import type { UseStore } from 'idb-keyval'
+import type { Project } from '@/stores/project-store'
 
 export class ProjectConflict extends Error {
   constructor() {
@@ -10,6 +11,15 @@ export class ProjectConflict extends Error {
 // particular, an old tab must never recreate a project another tab deleted.
 export function revisionOf(record: { revision?: string } | undefined) {
   return record ? record.revision ?? 'legacy' : null
+}
+
+export function isBufferDirtyAfterSave(
+  snapshot: Pick<Project, 'files'>,
+  path: string | null,
+  editor: { isDirty: boolean; source: string },
+) {
+  const saved = path ? snapshot.files.find(file => file.path === path && !file.isBinary) : undefined
+  return !!saved && editor.isDirty && editor.source !== saved.content
 }
 
 export function commitProject(
