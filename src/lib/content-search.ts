@@ -2,8 +2,26 @@ import { isHiddenInternalPath } from './file-index.ts'
 
 export const CONTENT_SEARCH_LIMIT = 80
 
+// Search displays one-based source code points. CodeMirror uses UTF-16 offsets.
 export function searchColumnOffset(line: string, column: number): number {
-  return Math.min(Math.max(1, column), line.length + 1) - 1
+  let offset = 0
+  for (const char of line) {
+    if (column <= 1) break
+    offset += char.length
+    column--
+  }
+  return offset
+}
+
+function sourceColumn(line: string, lowerOffset: number): number {
+  let column = 1
+  for (const char of line) {
+    // A hit inside an expansion (İ → i + combining dot) belongs to that character.
+    lowerOffset -= char.toLowerCase().length
+    if (lowerOffset < 0) break
+    column++
+  }
+  return column
 }
 
 export interface ContentSearchFile {
@@ -36,6 +54,7 @@ export function searchProjectContent(
   if (!needle || needle.includes('\n')) return []
 
   const limit = options?.limit ?? CONTENT_SEARCH_LIMIT
+  if (limit <= 0) return []
   const hits: ContentSearchHit[] = []
 
   for (const file of files) {
@@ -77,7 +96,7 @@ export function searchProjectContent(
       hits.push({
         path: file.path,
         line: lineNumber,
-        column: Array.from(lower.slice(lowerStart, matchAt)).length + 1,
+        column: sourceColumn(line, matchAt - lowerStart),
         preview: line.split(/\s+/).filter(Boolean).join(' '),
       })
       if (hits.length >= limit) return hits

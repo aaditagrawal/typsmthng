@@ -18,8 +18,10 @@ export function isBufferDirtyAfterSave(
   path: string | null,
   editor: { isDirty: boolean; source: string },
 ) {
-  const saved = path ? snapshot.files.find(file => file.path === path && !file.isBinary) : undefined
-  return !!saved && editor.isDirty && editor.source !== saved.content
+  if (!path || !editor.isDirty) return false
+  // A file opened and edited during this write may not be in the snapshot at all.
+  const saved = snapshot.files.find(file => file.path === path && !file.isBinary)
+  return editor.source !== saved?.content
 }
 
 export function commitProject(
