@@ -381,6 +381,34 @@ describe('Project Store', () => {
     expect(after?.files.find((f) => f.path === '/existing.typ')?.content).toBe('= keep me')
   })
 
+  it.each([
+    ['/a', '/b/x'], ['/a', '/b/x/y'], ['/a', '/b/.folder'],
+    ['/a/x', '/b'], ['/a/x/y', '/b'], ['/a/.folder', '/b'],
+    ['/a/x', '/b/x/y'], ['/a/x/y', '/b/x'],
+  ])('keeps files and folders distinct when renaming %s into a tree containing %s', async (path, other) => {
+    const store = useProjectStore.getState()
+    await store.loadProjects()
+    store.selectProject('default')
+    await store.createFilesBatch([{ path, content: 'source' }, { path: other, content: 'destination' }])
+    store.selectFile('/main.typ')
+    const before = store.getCurrentProject()
+
+    const rename = path === '/a' ? store.renameFile('/a', '/b') : store.renameFolder('/a', '/b')
+    await expect(rename).rejects.toThrow('already exists')
+    expect(store.getCurrentProject()).toBe(before)
+    expect(useProjectStore.getState().currentFilePath).toBe('/main.typ')
+  })
+
+  it('can merge non-overlapping folders without treating shared name prefixes as conflicts', async () => {
+    const store = useProjectStore.getState()
+    await store.loadProjects()
+    store.selectProject('default')
+    await store.createFilesBatch([{ path: '/b/xy', content: 'keep' }, { path: '/a/x', content: 'move' }])
+    await store.renameFolder('/a', '/b')
+    expect(useProjectStore.getState().currentFilePath).toBe('/b/x')
+    expect(store.getCurrentProject()?.files.map(f => f.path)).toEqual(['/main.typ', '/b/xy', '/b/x'])
+  })
+
   it('rejects renaming a folder when a descendant target exists without mutation', async () => {
     await useProjectStore.getState().loadProjects()
     useProjectStore.getState().selectProject('default')
@@ -898,6 +926,31 @@ describe('Project Store', () => {
     expect(useEditorStore.getState().isDirty).toBe(true)
     expect(useEditorStore.getState().saveStatus).toBe('unsaved')
     useEditorStore.setState({ source: '', isDirty: false, saveStatus: 'saved' })
+  })
+
+  it.each(['changed', 'draft'])('does not acknowledge a new file edited to "%s" during a manual save', async (text) => {
+    const { useEditorStore } = await import('@/stores/editor-store')
+    const store = useProjectStore.getState()
+    await store.loadProjects()
+    store.selectProject('default')
+    store.updateFileContent('/main.typ', 'draft')
+    useEditorStore.getState().setSource('draft')
+    mockIdb.__delayKeys('default')
+    const saving = store.saveCurrentProject(true)
+    await vi.waitFor(() => expect(mockIdb.__pendingSets.some(call => call.key === 'default')).toBe(true))
+
+    await store.createFile('/new.typ')
+    useEditorStore.setState({ source: '', isDirty: false, saveStatus: 'saved' })
+    useEditorStore.getState().setSource(text)
+    mockIdb.__clearDelayKeys()
+    mockIdb.__flushPendingSets()
+    await saving
+
+    expect(mockIdb.__store.get('default')).toMatchObject({ files: [{ path: '/main.typ', content: 'draft' }] })
+    expect(useEditorStore.getState()).toMatchObject({ isDirty: true, saveStatus: 'unsaved', showSaveConfirmation: false })
+    store.updateFileContent('/new.typ', text)
+    await store.saveCurrentProject()
+    expect(useEditorStore.getState()).toMatchObject({ isDirty: false, saveStatus: 'saved' })
   })
 
   it('clears dirty state after save when the editor buffer matches the persisted content', async () => {

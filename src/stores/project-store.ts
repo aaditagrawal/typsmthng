@@ -1,4 +1,5 @@
-import { commitProject, ProjectConflict, revisionOf } from '@/lib/project-transaction'
+import { commitProject, isBufferDirtyAfterSave, ProjectConflict, revisionOf } from '@/lib/project-transaction'
+import { renameCollision } from '@/lib/paths'
 import { create } from 'zustand'
 import { get as idbGet, entries as idbEntries, set as idbSet, del as idbDel, keys as idbKeys, createStore } from 'idb-keyval'
 import { SAMPLE_DOCUMENT } from '@/lib/sample-document'
@@ -1061,7 +1062,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 
   renameFile: async (oldPath, newPath) => {
     const project = get().projects.find((p) => p.id === get().currentProjectId)
-    if (oldPath !== newPath && project?.files.some((f) => f.path === newPath)) {
+    if (project && renameCollision(project.files, oldPath, newPath)) {
       throw new Error(`Cannot rename file: "${newPath}" already exists.`)
     }
 
@@ -1268,14 +1269,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 
     const project = get().projects.find((p) => p.id === get().currentProjectId)
     if (project) {
-      const unaffectedPaths = new Set(
-        project.files.filter((f) => !f.path.startsWith(oldPrefix)).map((f) => f.path),
-      )
-      const collision = project.files
-        .filter((f) => f.path.startsWith(oldPrefix))
-        .map((f) => `${newPrefix}${f.path.slice(oldPrefix.length)}`)
-        .find((targetPath) => unaffectedPaths.has(targetPath))
-
+      const collision = renameCollision(project.files, oldPrefix, newPrefix)
       if (collision) {
         throw new Error(`Cannot rename folder: "${collision}" already exists.`)
       }
@@ -1416,15 +1410,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
           // Only clear dirty state when the live editor buffer matches what we
           // just persisted — the user may have typed during the await above.
           const editor = useEditorStore.getState()
-          const currentPath = get().currentFilePath
-          const persistedFile = currentPath
-            ? latest.files.find((file) => file.path === currentPath && !file.isBinary)
-            : undefined
-          if (!persistedFile || !editor.isDirty || editor.source === persistedFile.content) {
-            useEditorStore.setState({ isDirty: false, saveStatus: 'saved' })
-          } else {
-            useEditorStore.setState({ saveStatus: 'unsaved' })
-          }
+          editor.setDirty(isBufferDirtyAfterSave(latest, get().currentFilePath, editor))
         }
       } catch (err) {
         console.warn('Failed to save project to IDB:', err)
