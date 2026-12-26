@@ -12,8 +12,13 @@ import { CommandSearch } from '@/components/search/command-search'
 import { ImagePreviewModal } from '@/components/preview/image-preview-modal'
 import { ErrorBoundary } from '@/components/layout/error-boundary'
 import { useProjectStore } from '@/stores/project-store'
+import { useAiStore } from '@/stores/ai-store'
 
 export default function WorkspaceShell() {
+  useEffect(() => {
+    void useAiStore.getState().loadAiSettings()
+  }, [])
+
   const projectName = useProjectStore((s) => s.getCurrentProject()?.name)
   const file = useProjectStore((s) => s.currentFilePath)
   useEffect(() => {

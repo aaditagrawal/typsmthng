@@ -694,6 +694,7 @@ export function GuidePage({ onBack }: { onBack: () => void }) {
                 [`${mod}+scroll`, 'Zoom the editor font'],
                 [`${mod}+= / ${mod}+-`, 'Zoom the editor font in or out'],
                 [`${mod}+0`, 'Reset the editor font size'],
+                [`${mod}+I`, 'Edit a selection or insert at the cursor with AI (opt in under Settings)'],
                 [`${mod}+Shift+I`, 'Format document'],
               ].map(([shortcut, desc]) => (
                 <Fragment key={shortcut}>
@@ -801,7 +802,13 @@ $ x^2 + y^2 = z^2 $`}</CodeBlock>
         {/* ── STORAGE AND DATA ── */}
         <div style={sectionLabel}>STORAGE AND DATA</div>
         <p style={paragraph}>
-          All projects live in IndexedDB in the browser. Nothing is sent to any server.
+          Projects stay in this browser’s IndexedDB. Compilation runs locally. Fonts and imported packages may be downloaded.
+        </p>
+        <p style={paragraph}>
+          AI editing is off by default. If you enable it, Generate sends your instruction and any selected text to the
+          provider shown in the editor. You can also share nearby text (up to 6,000 characters on each side),
+          the current path, up to 50 project file paths and 10 diagnostics for that request.
+          Review the suggestion before accepting it. Escape stops generation or dismisses the suggestion.
         </p>
         <p style={paragraph}>
           Clearing browser data or using incognito mode will delete your projects. Export projects as .zip before clearing browser data.
@@ -900,7 +907,7 @@ $ x^2 + y^2 = z^2 $`}</CodeBlock>
             paddingBottom: '24px',
           }}
         >
-          typsmthng stores all data locally in your browser.
+          typsmthng stores projects locally in your browser.
         </div>
       </div>
     </div>

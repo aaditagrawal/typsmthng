@@ -6,6 +6,8 @@ import { useSettingsStore } from '@/stores/settings-store'
 import { exportCurrentProjectPdf } from './pdf-export'
 import { toggleTypstLineComment } from './commenting'
 import { formatEditorDocument } from './format-document'
+import { triggerAiInline } from './ai/inline-trigger'
+import { useAiStore } from '@/stores/ai-store'
 
 export const typstKeymap: KeyBinding[] = [
   {
@@ -33,9 +35,10 @@ export const typstKeymap: KeyBinding[] = [
       return true
     },
   },
-  // Mod-j also has a window-level fallback in App.tsx so the theme toggle
-  // works when focus is outside CodeMirror; that handler skips events this
-  // binding already consumed.
+  {
+    key: 'Mod-i',
+    run: (view) => useAiStore.getState().enabled && triggerAiInline(view),
+  },
   {
     key: 'Mod-Shift-i',
     run: (view) => {
@@ -43,6 +46,7 @@ export const typstKeymap: KeyBinding[] = [
       return true
     },
   },
+  // App.tsx also handles Mod-j outside CodeMirror.
   {
     key: 'Mod-j',
     run: () => {

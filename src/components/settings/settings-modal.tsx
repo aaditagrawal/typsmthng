@@ -1,5 +1,6 @@
 import { useRef, useCallback, useId } from 'react'
 import { X } from 'lucide-react'
+import { AiSettingsSection } from './ai-settings-section'
 import { useShallow } from 'zustand/react/shallow'
 import { useSettingsStore, PAGE_SIZE_OPTIONS, MIN_EDITOR_FONT_SIZE, MAX_EDITOR_FONT_SIZE } from '@/stores/settings-store'
 import { useEditorStore } from '@/stores/editor-store'
@@ -456,6 +457,8 @@ export function SettingsModal() {
               </div>
             )}
           </SettingRow>
+
+          <AiSettingsSection />
         </div>
 
         {/* Footer */}

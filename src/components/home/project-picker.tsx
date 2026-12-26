@@ -521,7 +521,7 @@ export function ProjectPicker({
   const importAllResult = importAllState.status === 'success' ? importAllState.message : null
   const importAllError = importAllState.status === 'error' ? importAllState.message : null
   const [selectionMode, setSelectionMode] = useState(false)
-  const [selectedProjectIds, setSelectedProjectIds] = useState<string[]>([])
+  const [selectedProjectIdsState, setSelectedProjectIds] = useState<string[]>([])
   const [workspaceSheetOpen, setWorkspaceSheetOpen] = useState(false)
   const [workspaceName, setWorkspaceName] = useState('')
   const [workspaceActionError, setWorkspaceActionError] = useState<string | null>(null)
@@ -567,9 +567,7 @@ export function ProjectPicker({
     }
   }, [marketplaceOpen, marketplaceQuery])
 
-  useEffect(() => {
-    setSelectedProjectIds((current) => current.filter((id) => projects.some((project) => project.id === id)))
-  }, [projects])
+  const selectedProjectIds = selectedProjectIdsState.filter((id) => projects.some((project) => project.id === id))
 
   const quickInitCommands = [
     { label: 'IEEE Journal', command: 'typst init @preview/charged-ieee' },

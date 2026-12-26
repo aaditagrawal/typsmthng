@@ -14,6 +14,7 @@ import { useProjectStore } from '@/stores/project-store'
 import { useSettingsStore } from '@/stores/settings-store'
 import { SAMPLE_DOCUMENT } from '@/lib/sample-document'
 import { createEditorTheme } from './theme'
+import { AiInlinePanel } from './ai-inline-panel'
 import { requestCompile, forceCompile, ensureCompilerReady } from '@/lib/compile-manager'
 import { typstKeymap } from '@/lib/keybindings'
 import { sourceHighlightField } from '@/lib/editor-highlight'
@@ -570,6 +571,7 @@ export function TypstEditor() {
       {...stylex.props(styles.element1)}
       style={{ background: 'var(--bg-surface)', position: 'relative' }}
     >
+      <AiInlinePanel />
       {zoomBadge && (
         <div
           aria-hidden="true"

@@ -17,6 +17,14 @@ I had given Typst a try throughout the years, and even though I did not like the
 - Vim mode, theme switching, and editor preferences (for the nerds)
 - PWA installability (because mobile users need good support too) 
 
+## Optional AI editing
+
+Enable **AI Editing** in Settings and choose a trusted OpenAI-compatible or Anthropic-compatible endpoint, model and key. Use HTTPS or a loopback server such as `http://localhost:11434`. Your server must allow browser requests from the editor’s origin. Test connection sends a short probe without document content.
+
+Press Cmd+I or Ctrl+I with a selection to replace it, or without a selection to insert at the cursor. Generate sends your instruction and the selection to the displayed provider. Per-request context sharing is off by default. Turning it on adds the current path, up to 6,000 characters on either side, 50 file paths and 10 diagnostics. A provider may retain what you send. The key stays in this tab unless you explicitly save it in this browser’s IndexedDB.
+
+Use Escape to stop a request or reject a suggestion. Review changes before accepting with Cmd+Enter or Ctrl+Enter. A changed document invalidates the suggestion.
+
 ## Screenshots
 
 Home (desktop):
@@ -41,7 +49,7 @@ Editor + live preview (desktop):
 ### Prerequisites
 
 - Bun `1.3+`
-- Node.js `20.19+` or `22.12+` (required by Vite 8)
+- Node.js `22.23.4+`, `24.22.1+` or `26.12.1+` on the corresponding major release
 
 ### Install
 
