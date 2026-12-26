@@ -4,7 +4,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 vi.mock('@/lib/compiler', () => ({
   initCompiler: vi.fn(async () => {}),
   compileTypst: vi.fn(async (source: string) => ({
-    svg: `<svg>${source.slice(0, 10)}</svg>`,
+    svg: `<svg>${source}</svg>`,
     vectorData: new Uint8Array([1, 2, 3]),
     pageDimensions: [{ width: 595, height: 842 }],
     diagnostics: [],
@@ -35,7 +35,8 @@ import { useCompileStore } from '@/stores/compile-store'
 import { useEditorStore } from '@/stores/editor-store'
 import { usePreviewStore } from '@/stores/preview-store'
 import { useProjectStore } from '@/stores/project-store'
-import { ensureCompilerReady, forceCompile } from '@/lib/compile-manager'
+import { cancelPendingDiagnosticApply, ensureCompilerReady, forceCompile, requestCompile } from '@/lib/compile-manager'
+import { useSettingsStore } from '@/stores/settings-store'
 import { compileTypst, ensurePackagesForCompile, isCompilerReady } from '@/lib/compiler'
 
 describe('Compile Manager', () => {
@@ -51,7 +52,6 @@ describe('Compile Manager', () => {
       errorCount: 0,
       warningCount: 0,
       compileTime: 0,
-      autoCompile: true,
     })
     useProjectStore.setState({
       projects: [],
@@ -66,6 +66,8 @@ describe('Compile Manager', () => {
       saveStatus: 'saved',
       lastUserEditAt: 0,
     })
+    useSettingsStore.setState({ autoCompile: true })
+    cancelPendingDiagnosticApply()
   })
 
   it('ensureCompilerReady should resolve when compiler is ready', async () => {
@@ -175,11 +177,47 @@ describe('Compile Manager', () => {
       }))
 
     const oldCompile = forceCompile('= Old')
+    await Promise.resolve()
     const newCompile = forceCompile('= New')
     await Promise.all([oldCompile, newCompile])
 
     // forceCompile must not resolve until the queued request has settled.
     expect(useCompileStore.getState().svg).toContain('NEW')
+  })
+
+  it('skips obsolete work before entering the compiler', async () => {
+    const oldCompile = forceCompile('= Superseded before initialization')
+    const latest = forceCompile('= Latest initialization input')
+    await Promise.all([oldCompile, latest])
+
+    expect(compileTypst).toHaveBeenCalledTimes(1)
+    expect(useCompileStore.getState().svg).toContain('Latest initialization input')
+  })
+
+  it('keeps the newest debounced edit when an older forced request is queued', async () => {
+    vi.useFakeTimers()
+    useSettingsStore.setState({ compileDelay: 200 })
+    let release!: () => void
+    vi.mocked(compileTypst).mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => { release = resolve })
+      return {
+        svg: '<svg>Obsolete</svg>', vectorData: new Uint8Array([1]),
+        pageDimensions: [{ width: 1, height: 1 }], diagnostics: [], success: true,
+      }
+    })
+
+    const active = forceCompile('= Active before edits')
+    await Promise.resolve()
+    const queued = forceCompile('= Queued before edit')
+    requestCompile('= Newest debounced edit')
+    release()
+    await active
+    await vi.runAllTimersAsync()
+    await queued
+
+    expect(useCompileStore.getState().svg).toContain('Newest debounced edit')
+    expect(compileTypst).toHaveBeenCalledTimes(2)
+    vi.useRealTimers()
   })
 
   it('awaits a queued forceCompile until its result is applied', async () => {
@@ -324,5 +362,61 @@ describe('Compile Manager', () => {
     await vi.advanceTimersByTimeAsync(80)
     await compilePromise
     expect(useCompileStore.getState().svg).toContain('<svg>')
+  })
+
+  it('holds error diagnostics until typing has been idle for 900ms', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'))
+    useEditorStore.setState({ lastUserEditAt: Date.now() })
+    vi.mocked(compileTypst).mockResolvedValueOnce({
+      svg: '<svg>err</svg>',
+      vectorData: new Uint8Array([4]),
+      pageDimensions: [{ width: 1, height: 1 }],
+      diagnostics: [{ severity: 'error', path: '/main.typ', range: '1:1-1:4', message: 'nope' }],
+      success: true,
+    })
+
+    const pending = forceCompile('= Err')
+    await vi.advanceTimersByTimeAsync(200)
+    await pending
+
+    expect(useCompileStore.getState().svg).toContain('err')
+    expect(useCompileStore.getState().diagnostics).toEqual([])
+    expect(useCompileStore.getState().status).not.toBe('error')
+
+    await vi.advanceTimersByTimeAsync(699)
+    expect(useCompileStore.getState().diagnostics).toEqual([])
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(useCompileStore.getState().status).toBe('error')
+    expect(useCompileStore.getState().diagnostics[0]?.message).toBe('nope')
+    expect(useCompileStore.getState().errorCount).toBe(1)
+  })
+
+  it('cancels a pending diagnostic apply when the editor receives another keystroke', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'))
+    useEditorStore.setState({ lastUserEditAt: Date.now() })
+    vi.mocked(compileTypst).mockResolvedValueOnce({
+      svg: '<svg>err</svg>',
+      vectorData: new Uint8Array([4]),
+      pageDimensions: [{ width: 1, height: 1 }],
+      diagnostics: [{ severity: 'error', path: '/main.typ', range: '1:1-1:4', message: 'nope' }],
+      success: true,
+    })
+
+    const pending = forceCompile('= Err')
+    await vi.advanceTimersByTimeAsync(200)
+    await pending
+    expect(useCompileStore.getState().diagnostics).toEqual([])
+
+    useSettingsStore.setState({ autoCompile: false })
+    useEditorStore.setState({ lastUserEditAt: Date.now() })
+    requestCompile('= Err typed')
+
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(useCompileStore.getState().diagnostics).toEqual([])
+    expect(useCompileStore.getState().status).not.toBe('error')
+    expect(useCompileStore.getState().svg).toContain('err')
   })
 })

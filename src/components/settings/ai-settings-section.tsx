@@ -1,193 +1,116 @@
-import { useState } from 'react'
-import { useShallow } from 'zustand/react/shallow'
-import { useAiStore, getAiConfig } from '@/stores/ai-store'
-import type { AiProtocol } from '@/stores/ai-store'
-import { testConnection } from '@/lib/ai/provider'
-
-function Row({
-  label,
-  description,
-  children,
-}: {
-  label: string
-  description?: string
-  children: React.ReactNode
-}) {
-  return (
-    <div className="flex items-center justify-between py-2.5 border-b border-b-(color:--border-subtle) gap-3">
-      <div className="flex-1 min-w-0">
-        <div
-          className="font-mono fs-12 text-(--text-primary) tracking-(--ls)"
-          style={{ '--ls': '0.02em' }}
-        >
-          {label}
-        </div>
-        {description && (
-          <div className="font-mono fs-11 text-(--text-tertiary) mt-0.5">
-            {description}
-          </div>
-        )}
-      </div>
-      {children}
-    </div>
-  )
-}
+import { useEffect, useRef, useState } from 'react'
+import { useAiStore, getAiConfig, type AiProtocol } from '@/stores/ai-store'
+import { providerUrl, testConnection } from '@/lib/ai/provider'
+import '../ai-editing.css'
 
 export function AiSettingsSection() {
   const {
-    enabled, setEnabled,
-    protocol, setProtocol,
-    baseUrl, setBaseUrl,
-    apiKey, setApiKey,
-    model, setModel,
+    enabled, setEnabled, protocol, setProtocol, baseUrl, setBaseUrl,
+    apiKey, setApiKey, rememberKey, setRememberKey, model, setModel,
     maxTokens, setMaxTokens,
-  } = useAiStore(useShallow((s) => ({
-    enabled: s.enabled, setEnabled: s.setEnabled,
-    protocol: s.protocol, setProtocol: s.setProtocol,
-    baseUrl: s.baseUrl, setBaseUrl: s.setBaseUrl,
-    apiKey: s.apiKey, setApiKey: s.setApiKey,
-    model: s.model, setModel: s.setModel,
-    maxTokens: s.maxTokens, setMaxTokens: s.setMaxTokens,
-  })))
-
+  } = useAiStore()
   const [testing, setTesting] = useState(false)
-  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null)
+  const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null)
+  const requestRef = useRef<AbortController | null>(null)
 
-  const runTest = () => {
-    if (testing) return
+  useEffect(() => {
+    const cancel = () => {
+      requestRef.current?.abort()
+      requestRef.current = null
+    }
+    const unsubscribe = useAiStore.subscribe(() => {
+      cancel()
+      setTesting(false)
+      setResult(null)
+    })
+    return () => {
+      unsubscribe()
+      cancel()
+    }
+  }, [])
+
+  const runTest = async () => {
+    if (!useAiStore.getState().enabled || requestRef.current) return
+    const request = new AbortController()
+    requestRef.current = request
     setTesting(true)
-    setTestResult(null)
-    void testConnection(getAiConfig())
-      .then(setTestResult)
-      .finally(() => setTesting(false))
+    setResult(null)
+    const reply = await testConnection(getAiConfig(), request.signal)
+    if (requestRef.current !== request) return
+    requestRef.current = null
+    setTesting(false)
+    setResult(reply)
   }
 
   return (
-    <>
-      <div
-        className="font-mono fs-11 font-semibold text-(--text-tertiary) tracking-(--ls) uppercase mt-5 mb-1"
-        style={{ '--ls': '0.08em' }}
-      >
-        AI Assist
+    <section className="ai-settings" aria-label="AI Assist">
+      <div className="ai-heading">AI Assist</div>
+      <div className="ai-setting">
+        <span>AI Editing</span>
+        <button type="button" role="switch" aria-label="AI Editing" aria-checked={enabled}
+          className="ai-switch" onClick={() => setEnabled(!enabled)} />
       </div>
-
-      <Row label="AI Editing" description="Inline edits with Cmd+I / Ctrl+I using your own model server">
-        <button
-          type="button"
-          role="switch"
-          aria-label="AI Editing"
-          aria-checked={enabled}
-          onClick={() => setEnabled(!enabled)}
-          onKeyDown={(e) => {
-            if (e.key === ' ') {
-              e.preventDefault()
-              setEnabled(!enabled)
-            }
-          }}
-          className="relative w-9 h-5 rounded-xs border border-(color:--border-default) bg-(--tog-bg) cursor-pointer transition-colors duration-150 shrink-0 p-0"
-          style={{ '--tog-bg': enabled ? 'var(--accent)' : 'var(--bg-inset)' }}
-        >
-          <span
-            className="absolute top-0.5 left-(--knob-l) size-3.5 rounded-xs bg-(--accent-text) transition-all duration-150"
-            style={{ '--knob-l': enabled ? '18px' : '2px' }}
-          />
-        </button>
-      </Row>
-
-      <Row label="Protocol" description="API dialect your server speaks">
-        <select
-          value={protocol}
-          onChange={(e) => setProtocol(e.target.value as AiProtocol)}
-          className="ai-input cursor-pointer"
-        >
-          <option value="openai">OpenAI-compatible</option>
-          <option value="anthropic">Anthropic-compatible</option>
-        </select>
-      </Row>
-
-      <Row label="Base URL">
-        <input
-          type="text"
-          value={baseUrl}
-          onChange={(e) => setBaseUrl(e.target.value)}
-          placeholder={protocol === 'anthropic' ? 'https://api.anthropic.com' : 'http://localhost:11434/v1'}
-          autoComplete="off"
-          spellCheck={false}
-          className="ai-input"
-        />
-      </Row>
-
-      <Row label="API Key">
-        <input
-          type="password"
-          value={apiKey}
-          onChange={(e) => setApiKey(e.target.value)}
-          placeholder="sk-…"
-          autoComplete="off"
-          className="ai-input"
-        />
-      </Row>
-
-      <Row label="Model">
-        <input
-          type="text"
-          value={model}
-          onChange={(e) => setModel(e.target.value)}
-          placeholder={protocol === 'anthropic' ? 'claude-opus-5' : 'llama3, gpt-4o, …'}
-          autoComplete="off"
-          spellCheck={false}
-          className="ai-input"
-        />
-      </Row>
-
-      <Row label="Max Tokens" description="Response cap; 0 sends no limit (OpenAI protocol only)">
-        <input
-          type="number"
-          min={0}
-          step={256}
-          value={maxTokens}
-          onChange={(e) => setMaxTokens(Number(e.target.value))}
-          className="ai-input ai-input--narrow"
-        />
-      </Row>
-
-      <div className="py-2.5 border-b border-b-(color:--border-subtle)">
-        <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            onClick={runTest}
-            disabled={testing}
-            className="font-mono fs-11 tracking-(--ls) py-1 px-3 border border-(color:--border-default) rounded-xs bg-(--bg-inset) text-(--test-fg) cursor-(--cur)"
-            style={{
-              '--ls': '0.04em',
-              '--test-fg': testing ? 'var(--text-disabled)' : 'var(--text-secondary)',
-              '--cur': testing ? 'default' : 'pointer',
-            }}
-          >
-            {testing ? 'Testing…' : 'Test connection'}
-          </button>
-          {testResult && (
-            <span
-              className="font-mono fs-11 leading-(--lh) text-(--res-fg) wrap-break-word"
-              style={{
-                '--lh': '1.4',
-                '--res-fg': testResult.ok ? 'var(--status-success)' : 'var(--status-error)',
-              }}
-            >
-              {testResult.message}
-            </span>
+      <p className="ai-caption">
+        Cmd+I or Ctrl+I opens an edit. Generate sends your instruction and selected text
+        directly to your chosen provider. You can also choose to share nearby text, file paths
+        and compiler diagnostics for each edit. Check the provider’s data retention policy first.
+      </p>
+      {enabled && (
+        <>
+          <label className="ai-setting">
+            Protocol
+            <select className="ai-input" value={protocol}
+              onChange={(e) => setProtocol(e.target.value as AiProtocol)}>
+              <option value="openai">OpenAI-compatible</option>
+              <option value="anthropic">Anthropic-compatible</option>
+            </select>
+          </label>
+          <label className="ai-setting">
+            Base URL
+            <input type="url" className="ai-input" value={baseUrl} spellCheck={false}
+              autoComplete="off" placeholder="http://localhost:11434"
+              onChange={(e) => setBaseUrl(e.target.value)} />
+          </label>
+          <p className="ai-caption">
+            Use a trusted HTTPS server or HTTP on localhost. The server must allow browser
+            requests (CORS). Changing the URL or protocol clears your key.
+          </p>
+          {baseUrl && !providerUrl(baseUrl) && (
+            <p className="ai-error" role="alert">Use HTTPS or localhost without credentials, query or fragment.</p>
           )}
-        </div>
-        <div
-          className="font-mono fs-11 text-(--text-tertiary) mt-2 leading-(--lh)"
-          style={{ '--lh': '1.5' }}
-        >
-          Your key is stored locally in this browser and sent only to the server you configure above.
-          The server must allow browser (CORS) requests: Anthropic&apos;s API supports direct browser access,
-          and local gateways like Ollama, LM Studio, or LiteLLM work directly. OpenAI&apos;s official API may
-          require a local proxy.
-        </div>
-      </div>
-    </>
+          <label className="ai-setting">
+            API key
+            <input type="password" className="ai-input" value={apiKey} autoComplete="off"
+              placeholder="Optional for local servers" spellCheck={false}
+              onChange={(e) => setApiKey(e.target.value)} />
+          </label>
+          <label className="ai-check">
+            <input type="checkbox" checked={rememberKey} onChange={(e) => setRememberKey(e.target.checked)} />
+            Save key on this device in unencrypted browser storage. Otherwise the key stays in this tab until reload.
+          </label>
+          <label className="ai-setting">
+            Model
+            <input className="ai-input" value={model} autoComplete="off" spellCheck={false}
+              placeholder="Model identifier" onChange={(e) => setModel(e.target.value)} />
+          </label>
+          <label className="ai-setting">
+            Max tokens
+            <input type="number" className="ai-input" min={0} max={1_000_000}
+              value={maxTokens} onChange={(e) => setMaxTokens(e.target.valueAsNumber)} />
+          </label>
+          <p className="ai-caption">
+            Test connection sends a short sample prompt and any key you entered to your provider.
+            It uses no project data.
+          </p>
+          <div className="ai-actions">
+            <button type="button" className="ai-btn" disabled={testing || !providerUrl(baseUrl) || !model.trim()}
+              onClick={() => void runTest()}>
+              {testing ? 'Testing…' : 'Test connection'}
+            </button>
+          </div>
+          {result && <div role="status" className={result.ok ? 'ai-success' : 'ai-error'}>{result.message}</div>}
+        </>
+      )}
+    </section>
   )
 }

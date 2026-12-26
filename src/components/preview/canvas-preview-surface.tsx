@@ -97,9 +97,23 @@ function CanvasPreviewPage({
       ref={hostRef}
       className="canvas-preview-page"
       data-page-index={pageIndex}
-      style={{ '--page-aspect': `${page.width} / ${page.height}` }}
+      style={{
+        background: '#ffffff',
+        boxShadow: '0 1px 3px rgba(0,0,0,0.3), 0 0 0 1px rgba(0,0,0,0.08)',
+        width: '100%',
+        aspectRatio: `${page.width} / ${page.height}`,
+      }}
     >
-      <canvas ref={canvasRef} className="block w-full h-auto" />
+      <canvas
+        role="img"
+        aria-label={`Preview page ${pageIndex + 1}`}
+        ref={canvasRef}
+        style={{
+          display: 'block',
+          width: '100%',
+          height: 'auto',
+        }}
+      />
     </div>
   )
 }
@@ -147,7 +161,14 @@ export function CanvasPreviewSurface({
   }, [])
 
   return (
-    <div ref={containerRef} className="flex flex-col w-full">
+    <div
+      ref={containerRef}
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        width: '100%',
+      }}
+    >
       {pageDimensions.map((page, pageIndex) => (
         <CanvasPreviewPage
           key={`${page.pageOffset ?? pageIndex}-${page.width}-${page.height}`}

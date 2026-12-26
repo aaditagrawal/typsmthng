@@ -1,9 +1,12 @@
-import { useEffect, lazy, Suspense } from 'react'
+import * as stylex from '@stylexjs/stylex'
+import { useEffect, useRef, lazy, Suspense } from 'react'
 import { Loader2 } from 'lucide-react'
 import { useProjectStore } from '@/stores/project-store'
 import { useSettingsStore } from '@/stores/settings-store'
 import { useUIStore } from '@/stores/ui-store'
 import { useEditorStore } from '@/stores/editor-store'
+import { applyEditorZoom, editorZoomFromKey } from '@/lib/editor-zoom'
+import { isFormatShortcut, isSettingsShortcut, isSidebarShortcut } from '@/lib/workspace-shortcuts'
 import { preloadWorkspaceShell } from '@/components/workspace/preload'
 import { UpdateToast } from '@/components/layout/update-toast'
 
@@ -12,10 +15,20 @@ const WorkspaceShell = lazy(() => import('@/components/workspace/workspace-shell
 
 function FullscreenLoading({ label }: { label: string }) {
   return (
-    <div className="flex items-center justify-center h-full w-full bg-(--bg-app)">
-      <div className="flex flex-col items-center gap-3 text-(--text-tertiary)">
-        <Loader2 size={20} className="animate-spin" />
-        <span className="font-mono fs-12 tracking-wider uppercase">
+    <div
+      {...stylex.props(styles.element1)}
+      style={{ background: 'var(--bg-app)' }}
+    >
+      <div {...stylex.props(styles.element2)} style={{ color: 'var(--text-tertiary)' }}>
+        <Loader2 size={20} {...stylex.props(styles.element3)} />
+        <span
+          style={{
+            fontFamily: 'var(--font-mono)',
+            fontSize: '12px',
+            letterSpacing: '0.05em',
+            textTransform: 'uppercase',
+          }}
+        >
           {label}
         </span>
       </div>
@@ -24,28 +37,32 @@ function FullscreenLoading({ label }: { label: string }) {
 }
 
 export default function App() {
+  const storageNotice = useProjectStore((s) => s.storageNotice)
   const loading = useProjectStore((s) => s.loading)
   const hasSelectedProject = useProjectStore((s) => s.hasSelectedProject)
   const loadProjects = useProjectStore((s) => s.loadProjects)
 
+  const started = useRef(false)
   useEffect(() => {
-    loadProjects()
+    // StrictMode invokes the mount effect twice. Share one recovery pass.
+    if (started.current) return
+    started.current = true
+    void loadProjects()
     useSettingsStore.getState().loadSettings()
-    void import('@/stores/ai-store').then((m) => m.useAiStore.getState().loadAiSettings())
   }, [loadProjects])
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 's') {
+      if ((e.metaKey || e.ctrlKey) && e.key === 's' && !e.defaultPrevented && useProjectStore.getState().hasSelectedProject) {
         e.preventDefault()
         const projectStore = useProjectStore.getState()
         const currentPath = projectStore.currentFilePath
         // Single save path (keymap no longer also handles Mod-s). Keep this
         // synchronous — a dynamic import here can lose saves on quick tab close.
-        if (currentPath) {
+        if (currentPath && useEditorStore.getState().editorView) {
           projectStore.updateFileContent(currentPath, useEditorStore.getState().source)
         }
-        void projectStore.saveCurrentProject()
+        void projectStore.saveCurrentProject(true)
       }
       if ((e.metaKey || e.ctrlKey) && e.key === 'j') {
         // The editor keymap binds Mod-j too and marks the event consumed;
@@ -57,6 +74,36 @@ export default function App() {
         const { theme, setTheme } = useSettingsStore.getState()
         const next = theme === 'system' ? 'light' : theme === 'light' ? 'dark' : 'system'
         setTheme(next)
+      }
+      if (!e.defaultPrevented && useProjectStore.getState().hasSelectedProject) {
+        const zoom = editorZoomFromKey(e)
+        if (zoom !== null) {
+          // The editor captures these keys while it is focused.
+          e.preventDefault()
+          applyEditorZoom(zoom)
+        }
+      }
+      if (isSettingsShortcut(e) && useProjectStore.getState().hasSelectedProject) {
+        e.preventDefault()
+        useSettingsStore.getState().setSettingsOpen(true)
+      }
+      if (
+        isFormatShortcut(e)
+        && !e.defaultPrevented
+        && useProjectStore.getState().hasSelectedProject
+      ) {
+        // The editor keymap handles this while CodeMirror is focused. The
+        // event reaches the mounted editor without pulling the formatter
+        // into the home bundle.
+        e.preventDefault()
+        window.dispatchEvent(new Event('typsmthng:format-document'))
+      }
+      if (isSidebarShortcut(e) && useProjectStore.getState().hasSelectedProject) {
+        // Vim does not bind Ctrl+\ in this editor, matching the desktop app,
+        // so the window handler toggles the file tree in every mode.
+        e.preventDefault()
+        const { sidebarOpen, setSidebarOpen } = useProjectStore.getState()
+        setSidebarOpen(!sidebarOpen)
       }
       if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
         // CommandSearch only mounts in the workspace; toggling on home
@@ -93,8 +140,37 @@ export default function App() {
   return (
     <>
       {content}
+      {storageNotice && (
+        <div className="storage-notice" role="status">
+          <span>{storageNotice}</span>
+          <button onClick={() => useProjectStore.setState({ storageNotice: null })}>Dismiss</button>
+        </div>
+      )}
       {/* Keep the listener mounted while moving between home and workspace. */}
       <UpdateToast />
     </>
   )
 }
+
+const spin = stylex.keyframes({ to: { transform: 'rotate(360deg)' } })
+const styles = stylex.create({
+  "element1": {
+    "display": "flex",
+    "height": "100%",
+    "width": "100%",
+    "alignItems": "center",
+    "justifyContent": "center"
+  },
+  "element2": {
+    "display": "flex",
+    "flexDirection": "column",
+    "alignItems": "center",
+    "gap": "calc(var(--spacing) * 3)"
+  },
+  "element3": {
+    "animationName": spin,
+    "animationDuration": "var(--motion-spinner-duration)",
+    "animationTimingFunction": "linear",
+    "animationIterationCount": "infinite"
+  }
+})

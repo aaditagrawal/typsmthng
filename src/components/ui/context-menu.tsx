@@ -1,3 +1,4 @@
+import * as stylex from '@stylexjs/stylex'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronRight } from 'lucide-react'
 
@@ -93,8 +94,8 @@ function ContextMenuPanel({
   onClose: () => void
   onCloseSubmenu?: () => void
 }) {
-  const [openSubmenuIndex, setOpenSubmenuIndex] = useState<number | null>(null)
-  const [submenuPosition, setSubmenuPosition] = useState<{ x: number; y: number } | null>(null)
+  const [submenu, setSubmenu] = useState<{ index: number; x: number; y: number } | null>(null)
+  const openSubmenuIndex = submenu?.index ?? null
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([])
   const panelRef = useRef<HTMLDivElement>(null)
   const [position, setPosition] = useState(() => ({
@@ -153,16 +154,15 @@ function ContextMenuPanel({
       ? preferredLeft
       : rect.left - estimatedWidth + 2
 
-    setOpenSubmenuIndex(index)
-    setSubmenuPosition({
+    setSubmenu({
+      index,
       x: resolvedLeft,
       y: Math.max(8, Math.min(rect.top - 6, window.innerHeight - 80)),
     })
   }
 
   const closeSubmenu = () => {
-    setOpenSubmenuIndex(null)
-    setSubmenuPosition(null)
+    setSubmenu(null)
   }
 
   return (
@@ -174,15 +174,21 @@ function ContextMenuPanel({
       onClick={(event) => {
         event.stopPropagation()
       }}
-      className="relative"
+      style={{ position: 'relative' }}
     >
       <div
         ref={panelRef}
         role="menu"
-        className="fixed z-50 min-w-55 context-menu-panel left-(--menu-x) top-(--menu-y)"
+        {...stylex.props(styles.element1)}
         style={{
-          '--menu-x': `${position.left}px`,
-          '--menu-y': `${position.top}px`,
+          left: position.left,
+          top: position.top,
+          background: 'var(--bg-elevated)',
+          border: 'none',
+          borderRadius: '2px',
+          fontFamily: 'var(--font-mono)',
+          boxShadow: '0 10px 24px rgba(0, 0, 0, 0.22)',
+          padding: '6px',
         }}
         onKeyDown={(event) => {
           if (event.key === 'ArrowDown') {
@@ -210,7 +216,16 @@ function ContextMenuPanel({
       >
         {actions.map((action, index) => (
           <div key={`${action.label}-${index}`}>
-            {index > 0 && <div aria-hidden="true" className="context-menu-sep" />}
+            {index > 0 && (
+              <div
+                aria-hidden="true"
+                style={{
+                  height: '1px',
+                  background: 'color-mix(in srgb, var(--text-tertiary) 30%, transparent)',
+                  margin: '4px 0 4px 12px',
+                }}
+              />
+            )}
             <button
               ref={(element) => {
                 itemRefs.current[index] = element
@@ -221,16 +236,21 @@ function ContextMenuPanel({
               aria-disabled={action.disabled || undefined}
               aria-haspopup={action.children?.length ? 'menu' : undefined}
               aria-expanded={action.children?.length ? openSubmenuIndex === index : undefined}
-              className="flex items-center gap-3 w-full px-4 py-2 text-(--fg) fs-11 font-mono uppercase tracking-wider cursor-(--cur) opacity-(--op) text-left bg-(--item-bg)"
+              {...stylex.props(styles.element2)}
               style={{
-                '--fg': action.disabled
+                color: action.disabled
                   ? 'var(--text-tertiary)'
                   : action.danger
                     ? 'var(--status-error)'
                     : 'var(--text-secondary)',
-                '--cur': action.disabled ? 'not-allowed' : 'pointer',
-                '--op': action.disabled ? '0.5' : '1',
-                '--item-bg': openSubmenuIndex === index ? 'var(--bg-hover)' : 'transparent',
+                fontSize: '11px',
+                fontFamily: 'var(--font-mono)',
+                textTransform: 'uppercase',
+                letterSpacing: '0.05em',
+                cursor: action.disabled ? 'not-allowed' : 'pointer',
+                opacity: action.disabled ? 0.5 : 1,
+                textAlign: 'left',
+                background: openSubmenuIndex === index ? 'var(--bg-hover)' : 'transparent',
               }}
               onMouseDown={(event) => {
                 event.stopPropagation()
@@ -280,21 +300,29 @@ function ContextMenuPanel({
                 onClose()
               }}
             >
-              <span className="w-4 min-w-4 inline-flex items-center justify-center">
+              <span
+                style={{
+                  width: '16px',
+                  minWidth: '16px',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
                 {action.icon ?? null}
               </span>
-              <span className="flex-1">{action.label}</span>
+              <span style={{ flex: 1 }}>{action.label}</span>
               {action.children?.length ? <ChevronRight size={12} /> : null}
             </button>
           </div>
         ))}
       </div>
 
-      {openSubmenuIndex !== null && actions[openSubmenuIndex]?.children?.length && submenuPosition && (
+      {submenu && actions[submenu.index]?.children?.length && (
         <ContextMenuPanel
-          x={submenuPosition.x}
-          y={submenuPosition.y}
-          actions={actions[openSubmenuIndex].children!}
+          x={submenu.x}
+          y={submenu.y}
+          actions={actions[submenu.index].children!}
           onClose={onClose}
           onCloseSubmenu={closeSubmenu}
         />
@@ -334,7 +362,7 @@ export function ContextMenu({
   return (
     <>
       <div
-        className="fixed inset-0 z-40"
+        {...stylex.props(styles.element3)}
         onMouseDown={(event) => {
           event.preventDefault()
         }}
@@ -348,3 +376,24 @@ export function ContextMenu({
     </>
   )
 }
+
+const styles = stylex.create({
+  "element1": {
+    "position": "fixed",
+    "zIndex": 50,
+    "minWidth": "220px"
+  },
+  "element2": {
+    "display": "flex",
+    "width": "100%",
+    "alignItems": "center",
+    "gap": "calc(var(--spacing) * 3)",
+    "paddingInline": "calc(var(--spacing) * 4)",
+    "paddingBlock": "calc(var(--spacing) * 2)"
+  },
+  "element3": {
+    "position": "fixed",
+    "inset": "calc(var(--spacing) * 0)",
+    "zIndex": 40
+  }
+})

@@ -33,9 +33,25 @@ export function normalizeBaseUrl(baseUrl: string): string {
   return baseUrl.trim().replace(/\/+$/, '')
 }
 
+export function providerUrl(baseUrl: string): URL | null {
+  try {
+    const value = normalizeBaseUrl(baseUrl)
+    const url = new URL(value)
+    // Keep keys and document contents off plaintext remote connections.
+    const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+    if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) return null
+    if (url.username || url.password || /[?#]/.test(value)) return null
+    return url
+  } catch {
+    return null
+  }
+}
+
 /** Compute the request endpoint, avoiding a doubled `/v1` path segment. */
 export function buildEndpoint(config: Pick<AiConfig, 'protocol' | 'baseUrl'>): string {
-  const base = normalizeBaseUrl(config.baseUrl)
+  const url = providerUrl(config.baseUrl)
+  if (!url) throw new AiRequestError(0, 'Use an HTTPS or localhost base URL without credentials, query or fragment.')
+  const base = normalizeBaseUrl(url.href)
   if (config.protocol === 'anthropic') {
     return base.endsWith('/v1') ? `${base}/messages` : `${base}/v1/messages`
   }
@@ -144,18 +160,22 @@ function extractErrorMessage(bodyText: string): string | null {
   return trimmed.length > 0 ? trimmed.slice(0, 500) : null
 }
 
+function redact(message: string, config: AiConfig) {
+  return config.apiKey ? message.replaceAll(config.apiKey, '[redacted]') : message
+}
+
 function buildHeaders(config: AiConfig): Record<string, string> {
   if (config.protocol === 'anthropic') {
     return {
       'content-type': 'application/json',
-      'x-api-key': config.apiKey,
+      ...(config.apiKey ? { 'x-api-key': config.apiKey } : {}),
       'anthropic-version': ANTHROPIC_VERSION,
       'anthropic-dangerous-direct-browser-access': 'true',
     }
   }
   return {
     'content-type': 'application/json',
-    authorization: `Bearer ${config.apiKey}`,
+    ...(config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {}),
   }
 }
 
@@ -192,16 +212,22 @@ async function postCompletion(
   body: Record<string, unknown>,
   signal: AbortSignal | undefined,
 ): Promise<Response> {
+  signal?.throwIfAborted()
   const endpoint = buildEndpoint(config)
   let response: Response
   try {
     response = await fetch(endpoint, {
       method: 'POST',
+      redirect: 'error',
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      cache: 'no-store',
       headers: buildHeaders(config),
       body: JSON.stringify(body),
       signal,
     })
   } catch (err) {
+    signal?.throwIfAborted()
     if (err instanceof DOMException && err.name === 'AbortError') throw err
     throw new AiRequestError(
       0,
@@ -210,7 +236,9 @@ async function postCompletion(
   }
   if (!response.ok) {
     const bodyText = await response.text().catch(() => '')
-    const message = extractErrorMessage(bodyText) ?? response.statusText
+    signal?.throwIfAborted()
+    const raw = extractErrorMessage(bodyText) ?? response.statusText
+    const message = redact(raw, config)
     throw new AiRequestError(response.status, `HTTP ${response.status}: ${message}`)
   }
   return response
@@ -218,12 +246,12 @@ async function postCompletion(
 
 interface AnthropicStreamEvent {
   type?: string
-  delta?: { type?: string; text?: string }
+  delta?: { type?: string; text?: string; stop_reason?: string }
   error?: { type?: string; message?: string }
 }
 
 interface OpenAiStreamChunk {
-  choices?: { delta?: { content?: string | null } }[]
+  choices?: { delta?: { content?: string | null }; finish_reason?: string | null }[]
   error?: { message?: string }
 }
 
@@ -246,12 +274,12 @@ export async function streamCompletion(opts: {
   // every received chunk. A flat request timeout would kill legitimately long
   // generations, so only silence is treated as a stall.
   const watchdog = new AbortController()
-  let stalled = false
+  let timeoutMs = 0
   let watchdogTimer: ReturnType<typeof setTimeout> | null = null
   const armWatchdog = (ms: number) => {
     if (watchdogTimer !== null) clearTimeout(watchdogTimer)
     watchdogTimer = setTimeout(() => {
-      stalled = true
+      timeoutMs = ms
       watchdog.abort()
     }, ms)
   }
@@ -259,6 +287,11 @@ export async function streamCompletion(opts: {
 
   let accumulated = ''
   let streamError: AiRequestError | null = null
+  let complete = false
+  const fail = (message: string) => {
+    streamError = new AiRequestError(0, redact(message, config))
+    return false
+  }
   try {
     armWatchdog(STREAM_CONNECT_TIMEOUT_MS)
     const response = await postCompletion(config, body, effectiveSignal)
@@ -278,17 +311,20 @@ export async function streamCompletion(opts: {
 
     await consumeSseStream(watchedReader, ({ event, data }) => {
       if (config.protocol === 'openai') {
-        if (data === '[DONE]') return false
+        if (data === '[DONE]') {
+          complete = true
+          return false
+        }
         let chunk: OpenAiStreamChunk
         try {
           chunk = JSON.parse(data) as OpenAiStreamChunk
         } catch {
-          return true
+          return fail('The server returned invalid stream data.')
         }
-        if (chunk.error?.message) {
-          streamError = new AiRequestError(0, chunk.error.message)
-          return false
-        }
+        if (chunk.error?.message) return fail(chunk.error.message)
+        const reason = chunk.choices?.[0]?.finish_reason
+        if (reason === 'length' || reason === 'content_filter') return fail('The provider cut the response short.')
+        if (reason === 'stop') complete = true
         const delta = chunk.choices?.[0]?.delta?.content ?? ''
         if (delta) {
           accumulated += delta
@@ -302,14 +338,17 @@ export async function streamCompletion(opts: {
       try {
         parsed = JSON.parse(data) as AnthropicStreamEvent
       } catch {
-        return true
+        return fail('The server returned invalid stream data.')
       }
       const type = parsed.type ?? event
       if (type === 'error' || event === 'error') {
-        streamError = new AiRequestError(0, parsed.error?.message ?? 'Server reported a stream error.')
+        return fail(parsed.error?.message ?? 'Server reported a stream error.')
+      }
+      if (type === 'message_stop') {
+        complete = true
         return false
       }
-      if (type === 'message_stop') return false
+      if (parsed.delta?.stop_reason === 'max_tokens') return fail('The provider cut the response short.')
       if (type === 'content_block_delta' && parsed.delta?.type === 'text_delta') {
         const delta = parsed.delta.text ?? ''
         if (delta) {
@@ -321,10 +360,13 @@ export async function streamCompletion(opts: {
       return true
     })
   } catch (err) {
-    if (stalled) {
+    if (timeoutMs === STREAM_CONNECT_TIMEOUT_MS) {
+      throw new AiRequestError(0, `Connection timed out after ${timeoutMs / 1000}s. Check the server and try again.`)
+    }
+    if (timeoutMs) {
       throw new AiRequestError(
         0,
-        `The stream stalled (no data for ${Math.round(STREAM_IDLE_TIMEOUT_MS / 1000)}s). Check the server and try again.`,
+        `The stream stalled (no data for ${timeoutMs / 1000}s). Check the server and try again.`,
       )
     }
     throw err
@@ -336,6 +378,7 @@ export async function streamCompletion(opts: {
   if (signal.aborted) {
     throw new DOMException('The request was aborted.', 'AbortError')
   }
+  if (!complete) throw new AiRequestError(0, 'The stream closed before the edit was complete.')
   return accumulated
 }
 
@@ -351,7 +394,7 @@ interface OpenAiChatResponse {
  * Send a tiny non-streaming request to validate the configuration.
  * Never throws — reports the outcome for the settings UI.
  */
-export async function testConnection(config: AiConfig): Promise<{ ok: boolean; message: string }> {
+export async function testConnection(config: AiConfig, signal?: AbortSignal): Promise<{ ok: boolean; message: string }> {
   if (!normalizeBaseUrl(config.baseUrl)) return { ok: false, message: 'Enter a base URL first.' }
   if (!config.model.trim()) return { ok: false, message: 'Enter a model name first.' }
   try {
@@ -359,8 +402,10 @@ export async function testConnection(config: AiConfig): Promise<{ ok: boolean; m
       stream: false,
       maxTokensOverride: 8,
     })
-    const response = await postCompletion(config, body, AbortSignal.timeout(20000))
+    const timeout = AbortSignal.timeout(20_000)
+    const response = await postCompletion(config, body, signal ? AbortSignal.any([signal, timeout]) : timeout)
     const json: unknown = await response.json()
+    signal?.throwIfAborted()
     let reply = ''
     if (config.protocol === 'anthropic') {
       const parsed = json as AnthropicMessageResponse
@@ -374,7 +419,7 @@ export async function testConnection(config: AiConfig): Promise<{ ok: boolean; m
     reply = reply.trim()
     return {
       ok: true,
-      message: reply ? `Connected — model replied: ${reply.slice(0, 80)}` : 'Connected.',
+      message: reply ? `Connected — model replied: ${redact(reply, config).slice(0, 80)}` : 'Connected.',
     }
   } catch (err) {
     if (err instanceof AiRequestError) return { ok: false, message: err.message }

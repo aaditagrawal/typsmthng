@@ -82,6 +82,7 @@ describe('AI store', () => {
       protocol: 'anthropic',
       baseUrl: 'http://localhost:4000',
       apiKey: 'k',
+      rememberKey: true,
       // model and maxTokens intentionally missing
     })
     await useAiStore.getState().loadAiSettings()
@@ -133,5 +134,40 @@ describe('AI store', () => {
       model: 'llama3',
       maxTokens: 4096,
     })
+  })
+})
+
+describe('AI key storage', () => {
+  it('keeps a key in memory until explicitly remembered, then revokes persistence immediately', async () => {
+    vi.useFakeTimers()
+    const store = useAiStore.getState()
+    store.setApiKey('tab-key')
+    await vi.advanceTimersByTimeAsync(350)
+    expect(mockIdb.__store.get('ai-settings')).toMatchObject({ apiKey: '', rememberKey: false })
+    await store.loadAiSettings()
+    expect(getAiConfig().apiKey).toBe('tab-key')
+    store.setRememberKey(true)
+    await vi.advanceTimersByTimeAsync(350)
+    expect(mockIdb.__store.get('ai-settings')).toMatchObject({ apiKey: 'tab-key', rememberKey: true })
+    store.setRememberKey(false)
+    expect(mockIdb.__store.get('ai-settings')).toMatchObject({ apiKey: '', rememberKey: false })
+    expect(getAiConfig().apiKey).toBe('tab-key')
+  })
+
+  it.each(['base URL', 'protocol'])('clears the previous provider key when the %s changes', (setting) => {
+    const store = useAiStore.getState()
+    store.setApiKey('previous-provider')
+    store.setRememberKey(true)
+    if (setting === 'base URL') store.setBaseUrl('http://localhost:9000')
+    else store.setProtocol('anthropic')
+    expect(getAiConfig().apiKey).toBe('')
+    expect(mockIdb.__store.get('ai-settings')).toMatchObject({ apiKey: '', rememberKey: false })
+  })
+
+  it('removes older persisted keys that lack explicit consent', async () => {
+    mockIdb.__store.set('ai-settings', { apiKey: 'legacy', model: 'test-model' })
+    await useAiStore.getState().loadAiSettings()
+    expect(getAiConfig()).toMatchObject({ apiKey: '', model: 'test-model' })
+    expect(mockIdb.__store.get('ai-settings')).toMatchObject({ apiKey: '', rememberKey: false })
   })
 })

@@ -1,3 +1,4 @@
+import * as stylex from '@stylexjs/stylex'
 import { useState, useRef, useCallback, useMemo, useEffect } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useProjectStore, type ProjectFile } from '@/stores/project-store'
@@ -28,6 +29,11 @@ import { useEditorStore } from '@/stores/editor-store'
 
 const INVALID_NAME_PATTERN = /[/\\\0]/
 const INVALID_NAME_MESSAGE = 'Name cannot contain /, \\, or null characters.'
+
+type RowMode =
+  | { mode: 'idle' }
+  | { mode: 'menu'; x: number; y: number }
+  | { mode: 'renaming' }
 
 /**
  * Push the live editor buffer into the store before a rename/move touches the
@@ -60,9 +66,14 @@ function IndentGuides({ depth }: { depth: number }) {
       {Array.from({ length: depth }, (_, i) => (
         <span
           key={i}
-          className="absolute top-0 bottom-0 w-px bg-(--indent-guide) pointer-events-none left-(--guide-left)"
           style={{
-            '--guide-left': `${BORDER_LEFT + INDENT_BASE + i * INDENT_STEP + 6}px`,
+            position: 'absolute',
+            left: `${BORDER_LEFT + INDENT_BASE + i * INDENT_STEP + 6}px`,
+            top: 0,
+            bottom: 0,
+            width: '1px',
+            background: 'var(--indent-guide)',
+            pointerEvents: 'none',
           }}
         />
       ))}
@@ -188,6 +199,13 @@ function ProjectDropdown({
     onClose()
   }
 
+  const menuStyle = {
+    fontSize: '11px',
+    fontFamily: 'var(--font-mono)',
+    textTransform: 'uppercase' as const,
+    letterSpacing: '0.03em',
+  }
+
   const itemHover = (e: React.MouseEvent<HTMLButtonElement>, enter: boolean, danger = false) => {
     e.currentTarget.style.background = enter ? 'var(--bg-hover)' : 'transparent'
     if (!danger) {
@@ -197,15 +215,27 @@ function ProjectDropdown({
 
   return (
     <>
-      <div className="fixed inset-0 z-40" onClick={onClose} />
-      <div className="absolute left-0 right-0 z-50 py-1 top-10 bg-(--bg-elevated) border-2 border-(color:--border-strong) rounded-xs font-mono max-h-75 overflow-y-auto">
+      <div {...stylex.props(styles.element1)} onClick={onClose} />
+      <div
+        {...stylex.props(styles.element2)}
+        style={{
+          top: '40px',
+          background: 'var(--bg-elevated)',
+          border: '2px solid var(--border-strong)',
+          borderRadius: '2px',
+          fontFamily: 'var(--font-mono)',
+          maxHeight: '300px',
+          overflowY: 'auto',
+        }}
+      >
         {/* Project list */}
         {projects.map((p) => (
           <button
             key={p.id}
-            className="flex items-center gap-2 w-full px-3 py-1.5 menu-text text-(--fg)"
+            {...stylex.props(styles.element3)}
             style={{
-              '--fg': p.id === currentProjectId ? 'var(--accent)' : 'var(--text-secondary)',
+              ...menuStyle,
+              color: p.id === currentProjectId ? 'var(--accent)' : 'var(--text-secondary)',
             }}
             onMouseEnter={(e) => {
               e.currentTarget.style.background = 'var(--bg-hover)'
@@ -215,17 +245,18 @@ function ProjectDropdown({
             }}
             onClick={() => handleSelectProject(p.id)}
           >
-            {p.id === currentProjectId && <Check size={11} className="shrink-0" />}
-            {p.id !== currentProjectId && <span className="w-2.75 shrink-0" />}
-            <span className="truncate normal-case">{p.name}</span>
+            {p.id === currentProjectId && <Check size={11} {...stylex.props(styles.element4)} />}
+            {p.id !== currentProjectId && <span style={{ width: '11px' }} {...stylex.props(styles.element5)} />}
+            <span {...stylex.props(styles.element6)} style={{ textTransform: 'none' }}>{p.name}</span>
           </button>
         ))}
 
-        <div className="h-px bg-(--border-default) my-0.5" />
+        <div style={{ height: '1px', background: 'var(--border-default)', margin: '2px 0' }} />
 
         {/* Rename */}
         <button
-          className="flex items-center gap-2 w-full px-3 py-1.5 menu-text text-(--text-secondary)"
+          {...stylex.props(styles.element7)}
+          style={{ ...menuStyle, color: 'var(--text-secondary)' }}
           onMouseEnter={(e) => itemHover(e, true)}
           onMouseLeave={(e) => itemHover(e, false)}
           onClick={() => {
@@ -239,7 +270,8 @@ function ProjectDropdown({
 
         {/* New project */}
         <button
-          className="flex items-center gap-2 w-full px-3 py-1.5 menu-text text-(--text-secondary)"
+          {...stylex.props(styles.element8)}
+          style={{ ...menuStyle, color: 'var(--text-secondary)' }}
           onMouseEnter={(e) => itemHover(e, true)}
           onMouseLeave={(e) => itemHover(e, false)}
           onClick={handleNewProject}
@@ -248,15 +280,16 @@ function ProjectDropdown({
           NEW PROJECT
         </button>
 
-        <div className="h-px bg-(--border-default) my-0.5" />
+        <div style={{ height: '1px', background: 'var(--border-default)', margin: '2px 0' }} />
 
         {/* Delete */}
         <button
-          className="flex items-center gap-2 w-full px-3 py-1.5 menu-text text-(--fg) cursor-(--cur) opacity-(--op)"
+          {...stylex.props(styles.element9)}
           style={{
-            '--fg': projects.length <= 1 ? 'var(--text-tertiary)' : 'var(--status-error)',
-            '--cur': projects.length <= 1 ? 'not-allowed' : 'pointer',
-            '--op': projects.length <= 1 ? '0.5' : '1',
+            ...menuStyle,
+            color: projects.length <= 1 ? 'var(--text-tertiary)' : 'var(--status-error)',
+            cursor: projects.length <= 1 ? 'not-allowed' : 'pointer',
+            opacity: projects.length <= 1 ? 0.5 : 1,
           }}
           disabled={projects.length <= 1}
           onMouseEnter={(e) => {
@@ -285,13 +318,14 @@ function InlineNameInput({
   isFolder,
 }: {
   initialValue: string
-  onSubmit: (name: string) => void
+  onSubmit: (name: string) => void | Promise<void>
   onCancel: () => void
   depth: number
   isFolder: boolean
 }) {
   const [value, setValue] = useState(initialValue)
   const inputRef = useRef<HTMLInputElement>(null)
+  const lifecycle = useRef<'editing' | 'submitting'>('editing')
 
   useEffect(() => {
     // Select filename without extension for files
@@ -310,10 +344,16 @@ function InlineNameInput({
     }
   }, [initialValue, isFolder])
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
+    if (lifecycle.current === 'submitting') return
     const trimmed = value.trim()
     if (trimmed && trimmed !== initialValue) {
-      onSubmit(trimmed)
+      lifecycle.current = 'submitting'
+      try {
+        await onSubmit(trimmed)
+      } finally {
+        lifecycle.current = 'editing'
+      }
     } else {
       onCancel()
     }
@@ -321,15 +361,19 @@ function InlineNameInput({
 
   return (
     <div
-      className="flex items-center relative h-8 pr-3 gap-2 pl-(--indent)"
+      {...stylex.props(styles.element10)}
       style={{
-        '--indent': `${INDENT_BASE + depth * INDENT_STEP + (isFolder ? 0 : INDENT_STEP)}px`,
+        position: 'relative',
+        height: '32px',
+        paddingLeft: `${INDENT_BASE + depth * INDENT_STEP + (isFolder ? 0 : INDENT_STEP)}px`,
+        paddingRight: '12px',
+        gap: '8px',
       }}
     >
       <IndentGuides depth={depth} />
       {isFolder
-        ? <FolderOpen size={14} className="shrink-0 text-(--accent)" />
-        : <File size={14} className="shrink-0 text-(--text-tertiary)" />
+        ? <FolderOpen size={14} {...stylex.props(styles.element11)} style={{ color: 'var(--accent)' }} />
+        : <File size={14} {...stylex.props(styles.element12)} style={{ color: 'var(--text-tertiary)' }} />
       }
       <input
         ref={inputRef}
@@ -340,7 +384,16 @@ function InlineNameInput({
           if (e.key === 'Enter') handleSubmit()
           if (e.key === 'Escape') onCancel()
         }}
-        className="bg-transparent outline-none w-full text-(--text-primary) font-mono fs-12 py-0.5 px-1 border border-(color:--accent) rounded-xs bg-(--bg-inset)"
+        {...stylex.props(styles.element13)}
+        style={{
+          color: 'var(--text-primary)',
+          fontFamily: 'var(--font-mono)',
+          fontSize: '12px',
+          padding: '2px 4px',
+          border: '1px solid var(--accent)',
+          borderRadius: '2px',
+          background: 'var(--bg-inset)',
+        }}
       />
     </div>
   )
@@ -370,13 +423,12 @@ function FolderItem({
   const { deleteFolder, renameFolder } = useProjectStore(
     useShallow((s) => ({ deleteFolder: s.deleteFolder, renameFolder: s.renameFolder }))
   )
-  const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null)
-  const [renaming, setRenaming] = useState(false)
+  const [rowMode, setRowMode] = useState<RowMode>({ mode: 'idle' })
 
   const handleContextMenu = (e: React.MouseEvent) => {
     e.preventDefault()
     e.stopPropagation()
-    setContextMenu({ x: e.clientX, y: e.clientY })
+    setRowMode({ mode: 'menu', x: e.clientX, y: e.clientY })
   }
 
   const handleRename = async (newName: string) => {
@@ -389,18 +441,18 @@ function FolderItem({
     try {
       flushEditorBufferBeforePathChange(node.path, true)
       await renameFolder(node.path, newPath)
-      setRenaming(false)
+      setRowMode({ mode: 'idle' })
     } catch (error) {
       alert(error instanceof Error ? error.message : 'Could not rename folder.')
     }
   }
 
-  if (renaming) {
+  if (rowMode.mode === 'renaming') {
     return (
       <InlineNameInput
         initialValue={node.name}
         onSubmit={handleRename}
-        onCancel={() => setRenaming(false)}
+        onCancel={() => setRowMode({ mode: 'idle' })}
         depth={depth}
         isFolder={true}
       />
@@ -421,7 +473,7 @@ function FolderItem({
     {
       label: 'RENAME',
       icon: <Pencil size={12} />,
-      onClick: () => setRenaming(true),
+      onClick: () => setRowMode({ mode: 'renaming' }),
     },
     {
       label: 'DELETE',
@@ -436,17 +488,30 @@ function FolderItem({
   ]
 
   return (
-    <div className="tree-item">
+    <div style={{ contentVisibility: 'auto', containIntrinsicSize: '32px' }}>
       <button
-        className="flex items-center w-full text-left relative h-8 pr-3 gap-1.5 pl-(--indent) bg-transparent text-(--text-secondary) border-l-3 border-l-transparent rounded-none font-mono fs-12 transition-colors duration-80"
-        style={{ '--indent': `${INDENT_BASE + depth * INDENT_STEP}px` }}
+        {...stylex.props(styles.element14)}
+        style={{
+          position: 'relative',
+          height: '32px',
+          paddingLeft: `${INDENT_BASE + depth * INDENT_STEP}px`,
+          paddingRight: '12px',
+          gap: '6px',
+          background: 'transparent',
+          color: 'var(--text-secondary)',
+          borderLeft: `${BORDER_LEFT}px solid transparent`,
+          borderRadius: '0',
+          fontFamily: 'var(--font-mono)',
+          fontSize: '12px',
+          transition: 'background 80ms var(--motion-ease-out), color 80ms var(--motion-ease-out)',
+        }}
         onClick={onToggle}
         onContextMenu={handleContextMenu}
         onKeyDown={(e) => {
           if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
             e.preventDefault()
             const rect = e.currentTarget.getBoundingClientRect()
-            setContextMenu({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 })
+            setRowMode({ mode: 'menu', x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 })
           }
         }}
         onMouseEnter={(e) => {
@@ -461,14 +526,18 @@ function FolderItem({
         <IndentGuides depth={depth} />
         <ChevronRight
           size={12}
-          className="shrink-0 text-(--text-tertiary) rotate-(--rot) transition-transform duration-120"
-          style={{ '--rot': isOpen ? '90deg' : '0deg' }}
+          {...stylex.props(styles.element15)}
+          style={{
+            color: 'var(--text-tertiary)',
+            transform: isOpen ? 'rotate(90deg)' : 'rotate(0deg)',
+            transition: 'transform var(--motion-duration) var(--motion-ease-out)',
+          }}
         />
         {isOpen
-          ? <FolderOpen size={14} className="shrink-0 text-(--accent)" />
-          : <Folder size={14} className="shrink-0 text-(--text-tertiary)" />
+          ? <FolderOpen size={14} {...stylex.props(styles.element16)} style={{ color: 'var(--accent)' }} />
+          : <Folder size={14} {...stylex.props(styles.element17)} style={{ color: 'var(--text-tertiary)' }} />
         }
-        <span className="truncate normal-case">{node.name}</span>
+        <span {...stylex.props(styles.element18)} style={{ textTransform: 'none' }}>{node.name}</span>
       </button>
 
       {isOpen && node.children && (
@@ -499,12 +568,12 @@ function FolderItem({
         </div>
       )}
 
-      {contextMenu && (
+      {rowMode.mode === 'menu' && (
         <ContextMenu
-          x={contextMenu.x}
-          y={contextMenu.y}
+          x={rowMode.x}
+          y={rowMode.y}
           actions={contextActions}
-          onClose={() => setContextMenu(null)}
+          onClose={() => setRowMode((current) => current.mode === 'menu' ? { mode: 'idle' } : current)}
         />
       )}
     </div>
@@ -513,7 +582,7 @@ function FolderItem({
 
 
 function buildDuplicatePath(existingPaths: Iterable<string>, path: string): string {
-  const taken = new Set(existingPaths)
+  const taken = existingPaths instanceof Set ? existingPaths : new Set(existingPaths)
   const directory = dirname(path)
   const fileName = basename(path)
   const dotIndex = fileName.lastIndexOf('.')
@@ -558,13 +627,12 @@ function FileItem({
       renameFile: s.renameFile,
     }))
   )
-  const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null)
-  const [renaming, setRenaming] = useState(false)
+  const [rowMode, setRowMode] = useState<RowMode>({ mode: 'idle' })
 
   const handleContextMenu = (e: React.MouseEvent) => {
     e.preventDefault()
     e.stopPropagation()
-    setContextMenu({ x: e.clientX, y: e.clientY })
+    setRowMode({ mode: 'menu', x: e.clientX, y: e.clientY })
   }
 
   const handleRename = async (newName: string) => {
@@ -576,7 +644,7 @@ function FileItem({
     try {
       flushEditorBufferBeforePathChange(path, false)
       await renameFile(path, `${dir}/${newName}`)
-      setRenaming(false)
+      setRowMode({ mode: 'idle' })
     } catch (error) {
       alert(error instanceof Error ? error.message : 'Could not rename file.')
     }
@@ -606,12 +674,12 @@ function FileItem({
     await createFile(duplicatePath, content)
   }
 
-  if (renaming) {
+  if (rowMode.mode === 'renaming') {
     return (
       <InlineNameInput
         initialValue={name}
         onSubmit={handleRename}
-        onCancel={() => setRenaming(false)}
+        onCancel={() => setRowMode({ mode: 'idle' })}
         depth={depth}
         isFolder={false}
       />
@@ -629,7 +697,7 @@ function FileItem({
     {
       label: 'RENAME',
       icon: <Pencil size={12} />,
-      onClick: () => setRenaming(true),
+      onClick: () => setRowMode({ mode: 'renaming' }),
     },
     {
       label: 'DELETE',
@@ -644,20 +712,29 @@ function FileItem({
   ]
 
   return (
-    <div className="relative tree-item">
+    <div {...stylex.props(styles.element19)} style={{ contentVisibility: 'auto', containIntrinsicSize: '32px' }}>
       <button
-        className="flex items-center w-full text-left relative h-8 pl-(--indent) pr-3 gap-2 bg-(--row-bg) text-(--row-fg) border-l-3 border-l-(color:--row-border) rounded-none font-mono fs-12 transition-colors duration-80"
+        {...stylex.props(styles.element20)}
         style={{
-          '--indent': `${INDENT_BASE + depth * INDENT_STEP + INDENT_STEP}px`,
-          '--row-bg': isActive ? 'var(--accent-muted)' : 'transparent',
-          '--row-fg': isActive ? 'var(--text-primary)' : 'var(--text-secondary)',
-          '--row-border': isActive ? 'var(--accent)' : 'transparent',
+          position: 'relative',
+          height: '32px',
+          paddingLeft: `${INDENT_BASE + depth * INDENT_STEP + INDENT_STEP}px`,
+          paddingRight: '12px',
+          gap: '8px',
+          background: isActive ? 'var(--accent-muted)' : 'transparent',
+          color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)',
+          borderLeft: isActive ? `${BORDER_LEFT}px solid var(--accent)` : `${BORDER_LEFT}px solid transparent`,
+          borderRadius: '0',
+          fontFamily: 'var(--font-mono)',
+          fontSize: '12px',
+          transition: 'background 80ms var(--motion-ease-out), color 80ms var(--motion-ease-out)',
         }}
         onClick={() => {
           if (isImagePath(name)) {
             useUIStore.getState().setImagePreviewPath(path)
           } else {
             selectFile(path)
+            if (window.matchMedia('(max-width: 767px)').matches) useProjectStore.getState().setSidebarOpen(false)
           }
         }}
         onContextMenu={handleContextMenu}
@@ -665,7 +742,7 @@ function FileItem({
           if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
             e.preventDefault()
             const rect = e.currentTarget.getBoundingClientRect()
-            setContextMenu({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 })
+            setRowMode({ mode: 'menu', x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 })
           }
         }}
         onMouseEnter={(e) => {
@@ -682,16 +759,16 @@ function FileItem({
         }}
       >
         <IndentGuides depth={depth} />
-        <File size={14} className="shrink-0 text-(--text-tertiary)" />
-        <span className="truncate">{name}</span>
+        <File size={14} {...stylex.props(styles.element21)} style={{ color: 'var(--text-tertiary)' }} />
+        <span {...stylex.props(styles.element22)}>{name}</span>
       </button>
 
-      {contextMenu && (
+      {rowMode.mode === 'menu' && (
         <ContextMenu
-          x={contextMenu.x}
-          y={contextMenu.y}
+          x={rowMode.x}
+          y={rowMode.y}
           actions={contextActions}
-          onClose={() => setContextMenu(null)}
+          onClose={() => setRowMode((current) => current.mode === 'menu' ? { mode: 'idle' } : current)}
         />
       )}
     </div>
@@ -709,17 +786,19 @@ function NewItemInput({
   parentPath: string
   type: 'file' | 'folder'
   depth: number
-  onSubmit: (name: string) => void
+  onSubmit: (name: string) => void | Promise<void>
   onCancel: () => void
 }) {
   const [value, setValue] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
+  const lifecycle = useRef<'editing' | 'submitting'>('editing')
 
   useEffect(() => {
     inputRef.current?.focus()
   }, [])
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
+    if (lifecycle.current === 'submitting') return
     const trimmed = value.trim()
     if (!trimmed) {
       onCancel()
@@ -729,14 +808,22 @@ function NewItemInput({
       alert(INVALID_NAME_MESSAGE)
       return
     }
-    onSubmit(trimmed)
+    lifecycle.current = 'submitting'
+    try {
+      await onSubmit(trimmed)
+    } catch (error) {
+      alert(error instanceof Error ? error.message : 'Could not create item.')
+    } finally {
+      lifecycle.current = 'editing'
+    }
   }
 
   const handleBlur = () => {
+    if (lifecycle.current === 'submitting') return
     // Blur must not force-submit: only accept a valid non-empty name.
     const trimmed = value.trim()
     if (trimmed && !INVALID_NAME_PATTERN.test(trimmed)) {
-      onSubmit(trimmed)
+      void handleSubmit()
     } else {
       onCancel()
     }
@@ -744,15 +831,19 @@ function NewItemInput({
 
   return (
     <div
-      className="flex items-center relative h-8 pl-(--indent) pr-3 gap-2"
+      {...stylex.props(styles.element23)}
       style={{
-        '--indent': `${INDENT_BASE + depth * INDENT_STEP + (type === 'file' ? INDENT_STEP : 0)}px`,
+        position: 'relative',
+        height: '32px',
+        paddingLeft: `${INDENT_BASE + depth * INDENT_STEP + (type === 'file' ? INDENT_STEP : 0)}px`,
+        paddingRight: '12px',
+        gap: '8px',
       }}
     >
       <IndentGuides depth={depth} />
       {type === 'folder'
-        ? <FolderPlus size={14} className="shrink-0 text-(--accent)" />
-        : <FilePlus size={14} className="shrink-0 text-(--text-tertiary)" />
+        ? <FolderPlus size={14} {...stylex.props(styles.element24)} style={{ color: 'var(--accent)' }} />
+        : <FilePlus size={14} {...stylex.props(styles.element25)} style={{ color: 'var(--text-tertiary)' }} />
       }
       <input
         ref={inputRef}
@@ -764,7 +855,16 @@ function NewItemInput({
           if (e.key === 'Enter') handleSubmit()
           if (e.key === 'Escape') onCancel()
         }}
-        className="bg-transparent outline-none w-full text-(--text-primary) font-mono fs-12 py-0.5 px-1 border border-(color:--accent) rounded-xs bg-(--bg-inset)"
+        {...stylex.props(styles.element26)}
+        style={{
+          color: 'var(--text-primary)',
+          fontFamily: 'var(--font-mono)',
+          fontSize: '12px',
+          padding: '2px 4px',
+          border: '1px solid var(--accent)',
+          borderRadius: '2px',
+          background: 'var(--bg-inset)',
+        }}
       />
     </div>
   )
@@ -787,16 +887,27 @@ function NewDropdown({
 
   return (
     <>
-      <div className="fixed inset-0 z-40" onClick={onClose} />
+      <div {...stylex.props(styles.element27)} onClick={onClose} />
       <div
-        className="fixed z-50 py-1 min-w-35 bg-(--bg-elevated) border-2 border-(color:--border-strong) rounded-xs font-mono left-(--menu-x) top-(--menu-y)"
+        {...stylex.props(styles.element28)}
         style={{
-          '--menu-x': `${anchorRect.left}px`,
-          '--menu-y': `${anchorRect.bottom + 4}px`,
+          left: anchorRect.left,
+          top: anchorRect.bottom + 4,
+          background: 'var(--bg-elevated)',
+          border: '2px solid var(--border-strong)',
+          borderRadius: '2px',
+          fontFamily: 'var(--font-mono)',
         }}
       >
         <button
-          className="flex items-center gap-2 w-full px-3 py-1.5 menu-text text-(--text-secondary)"
+          {...stylex.props(styles.element29)}
+          style={{
+            color: 'var(--text-secondary)',
+            fontSize: '11px',
+            fontFamily: 'var(--font-mono)',
+            textTransform: 'uppercase',
+            letterSpacing: '0.03em',
+          }}
           onMouseEnter={(e) => {
             e.currentTarget.style.background = 'var(--bg-hover)'
             e.currentTarget.style.color = 'var(--text-primary)'
@@ -812,9 +923,16 @@ function NewDropdown({
         >
           <FilePlus size={12} /> NEW FILE
         </button>
-        <div className="h-px bg-(--border-default) my-0.5" />
+        <div style={{ height: '1px', background: 'var(--border-default)', margin: '2px 0' }} />
         <button
-          className="flex items-center gap-2 w-full px-3 py-1.5 menu-text text-(--text-secondary)"
+          {...stylex.props(styles.element30)}
+          style={{
+            color: 'var(--text-secondary)',
+            fontSize: '11px',
+            fontFamily: 'var(--font-mono)',
+            textTransform: 'uppercase',
+            letterSpacing: '0.03em',
+          }}
           onMouseEnter={(e) => {
             e.currentTarget.style.background = 'var(--bg-hover)'
             e.currentTarget.style.color = 'var(--text-primary)'
@@ -933,8 +1051,8 @@ export function FileTree() {
   const importingRef = useRef(false)
   const dragDepthRef = useRef(0)
   const [projectDropdownOpen, setProjectDropdownOpen] = useState(false)
-  const [renamingProject, setRenamingProject] = useState(false)
-  const [projectNameValue, setProjectNameValue] = useState('')
+  const [projectNameDraft, setProjectNameDraft] = useState<string | null>(null)
+  const renamingProject = projectNameDraft !== null
   const projectNameInputRef = useRef<HTMLInputElement>(null)
   const [dropdownRect, setDropdownRect] = useState<{ left: number; bottom: number } | null>(null)
   const [newItem, setNewItem] = useState<{
@@ -955,17 +1073,16 @@ export function FileTree() {
   }, [renamingProject])
 
   const handleProjectRenameStart = useCallback(() => {
-    setProjectNameValue(currentProject?.name ?? '')
-    setRenamingProject(true)
+    setProjectNameDraft(currentProject?.name ?? '')
   }, [currentProject?.name])
 
   const handleProjectRenameSubmit = useCallback(() => {
-    const trimmed = projectNameValue.trim()
+    const trimmed = projectNameDraft?.trim()
     if (trimmed && currentProjectId && trimmed !== currentProject?.name) {
       useProjectStore.getState().renameProject(currentProjectId, trimmed)
     }
-    setRenamingProject(false)
-  }, [projectNameValue, currentProjectId, currentProject?.name])
+    setProjectNameDraft(null)
+  }, [projectNameDraft, currentProjectId, currentProject?.name])
 
   // Build tree from files
   const tree = useMemo(() => {
@@ -1051,11 +1168,16 @@ export function FileTree() {
   const handleNewItemSubmit = useCallback(async (name: string) => {
     if (!newItem) return
     const parentPath = newItem.parentPath
+    const path = parentPath === '/' ? `/${name}` : `${parentPath}/${name}`
+    const files = useProjectStore.getState().getCurrentProject()?.files
+    if (files?.some((file) => file.path === path || file.path.startsWith(path + '/'))) {
+      window.alert(`“${name}” already exists. Choose another name.`)
+      return
+    }
     if (newItem.type === 'file') {
-      const filePath = parentPath === '/' ? `/${name}` : `${parentPath}/${name}`
-      await createFile(filePath)
+      await createFile(path)
     } else {
-      const folderPath = parentPath === '/' ? `/${name}` : `${parentPath}/${name}`
+      const folderPath = path
       await createFolder(folderPath)
       // Auto-expand the new folder
       setExpandedFolders((prev) => {
@@ -1078,6 +1200,7 @@ export function FileTree() {
   const ingestFiles = useCallback(async (entries: Array<{ path: string; file: File }>) => {
     // Guard against overlapping ingests (e.g. a second drop mid-import).
     if (importingRef.current) return
+    const targetId = useProjectStore.getState().currentProjectId
     importingRef.current = true
     setImporting(true)
     try {
@@ -1104,11 +1227,33 @@ export function FileTree() {
         }
       }
 
+      const state = useProjectStore.getState()
+      if (!state.hasSelectedProject || state.currentProjectId !== targetId) {
+        window.alert('The project changed during import. Reopen the original project and try again.')
+        return
+      }
+      // Conversion can make two inputs resolve to the same path (e.g. .tex and .typ).
+      const paths = new Set(state.getCurrentProject()?.files.map((file) => file.path))
+      let renamed = 0
+      for (const entry of [...textEntries, ...binaryEntries]) {
+        if (paths.has(entry.path)) {
+          entry.path = buildDuplicatePath(paths, entry.path)
+          renamed++
+        }
+        paths.add(entry.path)
+      }
       if (textEntries.length > 0) {
         await createFilesBatch(textEntries)
       }
       if (binaryEntries.length > 0) {
         await addBinaryFilesBatch(binaryEntries)
+      }
+      if (renamed) {
+        useProjectStore.setState({
+          storageNotice: renamed === 1
+            ? 'Kept both versions. The uploaded file has a new name.'
+            : `Kept both versions of ${renamed} files. The uploads have new names.`,
+        })
       }
       if (latexWarnings.length > 0) {
         console.warn('LaTeX conversion warnings during file ingest:', latexWarnings)
@@ -1123,6 +1268,8 @@ export function FileTree() {
           `Imported with ${latexWarnings.length} LaTeX conversion warning(s):\n\n${preview}${extra}`,
         )
       }
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : 'Could not import files.')
     } finally {
       importingRef.current = false
       setImporting(false)
@@ -1269,32 +1416,58 @@ export function FileTree() {
 
   return (
     <div
-      className="h-full flex flex-col bg-(--bg-surface)"
+      {...stylex.props(styles.element31)}
+      style={{ background: 'var(--bg-surface)' }}
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
       {/* Project header */}
-      <div className="relative shrink-0 border-b border-b-(color:--border-default)">
-        {renamingProject ? (
-          <div className="flex items-center h-10 px-3">
+      <div {...stylex.props(styles.element32)} style={{ borderBottom: '1px solid var(--border-default)' }}>
+        {projectNameDraft !== null ? (
+          <div
+            {...stylex.props(styles.element33)}
+            style={{
+              height: '40px',
+              padding: '0 12px',
+            }}
+          >
             <input
               ref={projectNameInputRef}
-              value={projectNameValue}
-              onChange={(e) => setProjectNameValue(e.target.value)}
+              value={projectNameDraft}
+              onChange={(e) => setProjectNameDraft(e.target.value)}
               onBlur={handleProjectRenameSubmit}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') handleProjectRenameSubmit()
-                if (e.key === 'Escape') setRenamingProject(false)
+                if (e.key === 'Escape') setProjectNameDraft(null)
               }}
-              className="bg-transparent outline-none w-full text-(--text-primary) font-mono fs-13 font-medium py-0.5 px-1 border border-(color:--accent) rounded-xs bg-(--bg-inset)"
+              {...stylex.props(styles.element34)}
+              style={{
+                color: 'var(--text-primary)',
+                fontFamily: 'var(--font-mono)',
+                fontSize: '13px',
+                fontWeight: 500,
+                padding: '2px 4px',
+                border: '1px solid var(--accent)',
+                borderRadius: '2px',
+                background: 'var(--bg-inset)',
+              }}
             />
           </div>
         ) : (
           <button
-            className="flex items-center justify-between w-full h-10 px-3 bg-(--hd-bg) cursor-pointer font-mono fs-13 font-medium text-(--text-primary)"
-            style={{ '--hd-bg': projectDropdownOpen ? 'var(--bg-hover)' : 'transparent' }}
+            {...stylex.props(styles.element35)}
+            style={{
+              height: '40px',
+              padding: '0 12px',
+              background: projectDropdownOpen ? 'var(--bg-hover)' : 'transparent',
+              cursor: 'pointer',
+              fontFamily: 'var(--font-mono)',
+              fontSize: '13px',
+              fontWeight: 500,
+              color: 'var(--text-primary)',
+            }}
             onClick={() => setProjectDropdownOpen((v) => !v)}
             onMouseEnter={(e) => {
               if (!projectDropdownOpen) e.currentTarget.style.background = 'var(--bg-hover)'
@@ -1303,13 +1476,17 @@ export function FileTree() {
               if (!projectDropdownOpen) e.currentTarget.style.background = 'transparent'
             }}
           >
-            <span className="truncate">
+            <span {...stylex.props(styles.element36)}>
               {currentProject?.name ?? 'Project'}
             </span>
             <ChevronDown
               size={13}
-              className="text-(--text-tertiary) shrink-0 rotate-(--rot) transition-transform duration-120"
-              style={{ '--rot': projectDropdownOpen ? '180deg' : '0deg' }}
+              style={{
+                color: 'var(--text-tertiary)',
+                flexShrink: 0,
+                transform: projectDropdownOpen ? 'rotate(180deg)' : 'rotate(0deg)',
+                transition: 'transform var(--motion-duration) var(--motion-ease-out)',
+              }}
             />
           </button>
         )}
@@ -1323,27 +1500,81 @@ export function FileTree() {
       </div>
 
       {/* Files tab indicator */}
-      <div className="shrink-0 border-b border-b-(color:--border-default)">
-        <div className="px-3 h-8 flex items-center font-mono fs-10 font-semibold uppercase tracking-wider text-(--text-primary) border-b-2 border-b-(color:--accent)">
+      <div
+        {...stylex.props(styles.element37)}
+        style={{
+          borderBottom: '1px solid var(--border-default)',
+        }}
+      >
+        <div
+          style={{
+            padding: '0 12px',
+            height: '32px',
+            display: 'flex',
+            alignItems: 'center',
+            fontFamily: 'var(--font-mono)',
+            fontSize: '10px',
+            fontWeight: 600,
+            textTransform: 'uppercase',
+            letterSpacing: '0.05em',
+            color: 'var(--text-primary)',
+            borderBottom: '2px solid var(--accent)',
+          }}
+        >
           FILES
         </div>
       </div>
 
+      <button
+        className="project-search-button"
+        onClick={() => {
+          if (window.matchMedia('(max-width: 767px)').matches) useProjectStore.getState().setSidebarOpen(false)
+          useUIStore.getState().setCommandSearchOpen(true)
+        }}
+        aria-label="Search project and commands"
+        aria-keyshortcuts="Control+k Meta+k"
+      >
+        <Search aria-hidden size={13} />
+        Search project
+        <kbd>{/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl+K'}</kbd>
+      </button>
       {/* Search + actions row */}
-      <div className="shrink-0 flex items-center gap-1 p-2 border-b border-b-(color:--border-subtle)">
-        <div className="flex items-center gap-1.5 flex-1 h-7 px-2 bg-(--bg-inset) border border-(color:--border-default) rounded-xs">
-          <Search size={12} className="text-(--text-tertiary) shrink-0" />
+      <div
+        {...stylex.props(styles.element38)}
+        style={{
+          padding: '8px 8px 8px 8px',
+          borderBottom: '1px solid var(--border-subtle)',
+        }}
+      >
+        <div
+          {...stylex.props(styles.element39)}
+          style={{
+            height: '28px',
+            padding: '0 8px',
+            background: 'var(--bg-inset)',
+            border: '1px solid var(--border-default)',
+            borderRadius: '2px',
+          }}
+        >
+          <Search size={12} style={{ color: 'var(--text-tertiary)', flexShrink: 0 }} />
           <input
             type="text"
-            placeholder="SEARCH FILES..."
-            aria-label="Search files"
+            placeholder="FILTER NAMES"
+            aria-label="Filter filenames"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="bg-transparent border-none outline-none w-full font-mono fs-11 text-(--text-primary) p-0"
+            {...stylex.props(styles.element40)}
+            style={{
+              fontFamily: 'var(--font-mono)',
+              fontSize: '11px',
+              color: 'var(--text-primary)',
+              padding: 0,
+            }}
           />
         </div>
         <button
-          className="toolbar-button size-7"
+          className="toolbar-button"
+          style={{ width: '28px', height: '28px' }}
           onClick={() => fileInputRef.current?.click()}
           title="Upload file"
           disabled={!currentProjectId || importing}
@@ -1351,7 +1582,8 @@ export function FileTree() {
           <Upload size={13} />
         </button>
         <button
-          className="toolbar-button size-7"
+          className="toolbar-button"
+          style={{ width: '28px', height: '28px' }}
           onClick={() => folderInputRef.current?.click()}
           title="Upload folder"
           disabled={!currentProjectId || importing}
@@ -1360,7 +1592,8 @@ export function FileTree() {
         </button>
         <button
           ref={newButtonRef}
-          className="toolbar-button size-7"
+          className="toolbar-button"
+          style={{ width: '28px', height: '28px' }}
           onClick={() => {
             if (dropdownRect) {
               setDropdownRect(null)
@@ -1392,12 +1625,25 @@ export function FileTree() {
 
       {/* File tree */}
       <div
-        className={importing
-          ? 'flex-1 overflow-auto py-1 opacity-50 pointer-events-none'
-          : 'flex-1 overflow-auto py-1 opacity-100 pointer-events-auto'}
+        {...stylex.props(styles.element41)}
+        style={{
+          paddingTop: '4px',
+          paddingBottom: '4px',
+          opacity: importing ? 0.5 : 1,
+          pointerEvents: importing ? 'none' : 'auto',
+        }}
       >
         {importing && (
-          <div className="px-3 py-2 font-mono fs-11 text-(--text-tertiary) uppercase tracking-wider">
+          <div
+            style={{
+              padding: '8px 12px',
+              fontFamily: 'var(--font-mono)',
+              fontSize: '11px',
+              color: 'var(--text-tertiary)',
+              textTransform: 'uppercase',
+              letterSpacing: '0.05em',
+            }}
+          >
             IMPORTING…
           </div>
         )}
@@ -1415,15 +1661,31 @@ export function FileTree() {
         )}
 
         {filteredTree.length === 0 && searchQuery && (
-          <div className="p-3 font-mono fs-11 text-(--text-tertiary) text-center uppercase">
+          <div
+            style={{
+              padding: '12px',
+              fontFamily: 'var(--font-mono)',
+              fontSize: '11px',
+              color: 'var(--text-tertiary)',
+              textAlign: 'center',
+              textTransform: 'uppercase',
+            }}
+          >
             NO FILES MATCH "{searchQuery}"
           </div>
         )}
 
         {filteredTree.length === 0 && !searchQuery && (
           <div
-            className="px-3 py-6 font-mono fs-11 text-(--text-tertiary) text-center uppercase leading-(--lh)"
-            style={{ '--lh': '1.6' }}
+            style={{
+              padding: '24px 12px',
+              fontFamily: 'var(--font-mono)',
+              fontSize: '11px',
+              color: 'var(--text-tertiary)',
+              textAlign: 'center',
+              textTransform: 'uppercase',
+              lineHeight: '1.6',
+            }}
           >
             DROP FILES HERE
             <br />
@@ -1437,7 +1699,7 @@ export function FileTree() {
         ref={fileInputRef}
         type="file"
         multiple
-        className="hidden"
+        {...stylex.props(styles.element42)}
         onChange={(e) => {
           if (e.target.files) {
             handleUploadFiles(e.target.files).catch((err) => {
@@ -1452,7 +1714,7 @@ export function FileTree() {
         ref={folderInputRef}
         type="file"
         multiple
-        className="hidden"
+        {...stylex.props(styles.element43)}
         {...({ webkitdirectory: '', directory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
         onChange={(e) => {
           if (e.target.files) {
@@ -1467,3 +1729,220 @@ export function FileTree() {
     </div>
   )
 }
+
+const styles = stylex.create({
+  "element1": {
+    "position": "fixed",
+    "inset": "calc(var(--spacing) * 0)",
+    "zIndex": 40
+  },
+  "element2": {
+    "position": "absolute",
+    "right": "calc(var(--spacing) * 0)",
+    "left": "calc(var(--spacing) * 0)",
+    "zIndex": 50,
+    "paddingBlock": "calc(var(--spacing) * 1)"
+  },
+  "element3": {
+    "display": "flex",
+    "width": "100%",
+    "alignItems": "center",
+    "gap": "calc(var(--spacing) * 2)",
+    "paddingInline": "calc(var(--spacing) * 3)",
+    "paddingBlock": "calc(var(--spacing) * 1.5)"
+  },
+  "element4": {
+    "flexShrink": 0
+  },
+  "element5": {
+    "flexShrink": 0
+  },
+  "element6": {
+    "textOverflow": "ellipsis",
+    "whiteSpace": "nowrap",
+    "overflow": "hidden"
+  },
+  "element7": {
+    "display": "flex",
+    "width": "100%",
+    "alignItems": "center",
+    "gap": "calc(var(--spacing) * 2)",
+    "paddingInline": "calc(var(--spacing) * 3)",
+    "paddingBlock": "calc(var(--spacing) * 1.5)"
+  },
+  "element8": {
+    "display": "flex",
+    "width": "100%",
+    "alignItems": "center",
+    "gap": "calc(var(--spacing) * 2)",
+    "paddingInline": "calc(var(--spacing) * 3)",
+    "paddingBlock": "calc(var(--spacing) * 1.5)"
+  },
+  "element9": {
+    "display": "flex",
+    "width": "100%",
+    "alignItems": "center",
+    "gap": "calc(var(--spacing) * 2)",
+    "paddingInline": "calc(var(--spacing) * 3)",
+    "paddingBlock": "calc(var(--spacing) * 1.5)"
+  },
+  "element10": {
+    "display": "flex",
+    "alignItems": "center"
+  },
+  "element11": {
+    "flexShrink": 0
+  },
+  "element12": {
+    "flexShrink": 0
+  },
+  "element13": {
+    "width": "100%",
+    "backgroundColor": "#0000",
+    "--tw-outline-style": "none",
+    "outlineStyle": "none"
+  },
+  "element14": {
+    "display": "flex",
+    "width": "100%",
+    "alignItems": "center",
+    "textAlign": "left"
+  },
+  "element15": {
+    "flexShrink": 0
+  },
+  "element16": {
+    "flexShrink": 0
+  },
+  "element17": {
+    "flexShrink": 0
+  },
+  "element18": {
+    "textOverflow": "ellipsis",
+    "whiteSpace": "nowrap",
+    "overflow": "hidden"
+  },
+  "element19": {
+    "position": "relative"
+  },
+  "element20": {
+    "display": "flex",
+    "width": "100%",
+    "alignItems": "center",
+    "textAlign": "left"
+  },
+  "element21": {
+    "flexShrink": 0
+  },
+  "element22": {
+    "textOverflow": "ellipsis",
+    "whiteSpace": "nowrap",
+    "overflow": "hidden"
+  },
+  "element23": {
+    "display": "flex",
+    "alignItems": "center"
+  },
+  "element24": {
+    "flexShrink": 0
+  },
+  "element25": {
+    "flexShrink": 0
+  },
+  "element26": {
+    "width": "100%",
+    "backgroundColor": "#0000",
+    "--tw-outline-style": "none",
+    "outlineStyle": "none"
+  },
+  "element27": {
+    "position": "fixed",
+    "inset": "calc(var(--spacing) * 0)",
+    "zIndex": 40
+  },
+  "element28": {
+    "position": "fixed",
+    "zIndex": 50,
+    "minWidth": "140px",
+    "paddingBlock": "calc(var(--spacing) * 1)"
+  },
+  "element29": {
+    "display": "flex",
+    "width": "100%",
+    "alignItems": "center",
+    "gap": "calc(var(--spacing) * 2)",
+    "paddingInline": "calc(var(--spacing) * 3)",
+    "paddingBlock": "calc(var(--spacing) * 1.5)"
+  },
+  "element30": {
+    "display": "flex",
+    "width": "100%",
+    "alignItems": "center",
+    "gap": "calc(var(--spacing) * 2)",
+    "paddingInline": "calc(var(--spacing) * 3)",
+    "paddingBlock": "calc(var(--spacing) * 1.5)"
+  },
+  "element31": {
+    "display": "flex",
+    "height": "100%",
+    "flexDirection": "column"
+  },
+  "element32": {
+    "position": "relative",
+    "flexShrink": 0
+  },
+  "element33": {
+    "display": "flex",
+    "alignItems": "center"
+  },
+  "element34": {
+    "width": "100%",
+    "backgroundColor": "#0000",
+    "--tw-outline-style": "none",
+    "outlineStyle": "none"
+  },
+  "element35": {
+    "display": "flex",
+    "width": "100%",
+    "alignItems": "center",
+    "justifyContent": "space-between"
+  },
+  "element36": {
+    "textOverflow": "ellipsis",
+    "whiteSpace": "nowrap",
+    "overflow": "hidden"
+  },
+  "element37": {
+    "flexShrink": 0
+  },
+  "element38": {
+    "display": "flex",
+    "flexShrink": 0,
+    "alignItems": "center",
+    "gap": "calc(var(--spacing) * 1)"
+  },
+  "element39": {
+    "display": "flex",
+    "flex": "1",
+    "alignItems": "center",
+    "gap": "calc(var(--spacing) * 1.5)"
+  },
+  "element40": {
+    "width": "100%",
+    "--tw-border-style": "none",
+    "borderStyle": "none",
+    "backgroundColor": "#0000",
+    "--tw-outline-style": "none",
+    "outlineStyle": "none"
+  },
+  "element41": {
+    "flex": "1",
+    "overflow": "auto"
+  },
+  "element42": {
+    "display": "none"
+  },
+  "element43": {
+    "display": "none"
+  }
+})

@@ -1,6 +1,6 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
-import tailwindcss from '@tailwindcss/vite'
+import { stylexCompiler } from './stylex-vite-plugin'
 import wasm from 'vite-plugin-wasm'
 import { VitePWA } from 'vite-plugin-pwa'
 import path from 'path'
@@ -8,8 +8,8 @@ import { HOME_PRELOAD_FILTER_PATTERNS } from './scripts/check-bundle-budget.mjs'
 
 export default defineConfig({
   plugins: [
+    stylexCompiler(),
     react(),
-    tailwindcss(),
     wasm(),
     VitePWA({
       // Prompt mode so UpdateToast can call the registerSW updater.
@@ -20,17 +20,18 @@ export default defineConfig({
         clientsClaim: true,
         cleanupOutdatedCaches: true,
         globPatterns: ['**/*.{js,css,html,svg,png,woff2,wasm}'],
+        // Load the compiler when a project opens, then retain it for offline use.
+        globIgnores: ['**/compiler_bg-*.wasm'],
         maximumFileSizeToCacheInBytes: 50 * 1024 * 1024, // 50MB for WASM
         runtimeCaching: [
           {
-            urlPattern: ({ url }) => (
-              url.hostname === 'cdn.jsdelivr.net'
-              && url.pathname.includes('/@myriaddreamin/typst-ts-web-compiler@')
-              && url.pathname.endsWith('/pkg/typst_ts_web_compiler_bg.wasm')
+            urlPattern: ({ url, sameOrigin }) => (
+              sameOrigin
+              && /\/assets\/compiler_bg-[\w-]+\.wasm$/.test(url.pathname)
             ),
             handler: 'CacheFirst',
             options: {
-              cacheName: 'typst-compiler-wasm',
+              cacheName: 'typst-compiler-local-wasm',
               expiration: {
                 maxEntries: 4,
                 maxAgeSeconds: 60 * 60 * 24 * 30,
@@ -59,6 +60,9 @@ export default defineConfig({
       },
     }),
   ],
+  optimizeDeps: {
+    exclude: ['@typstyle/typstyle-wasm-bundler'],
+  },
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
@@ -93,6 +97,9 @@ export default defineConfig({
           if (!id.includes('node_modules')) return undefined
           if (id.includes('unified-latex') || id.includes('pegjs')) return 'latex-converter'
           if (id.includes('@replit/codemirror-vim')) return 'editor-vim'
+          // These features must not ride vendor onto the home static graph.
+          if (id.includes('react-resizable-panels')) return 'workspace-panels'
+          if (id.includes('@typstyle/')) return 'editor-formatter'
           // Keep all CodeMirror + Lezer packages (including @replit helpers that
           // import @codemirror/*) in one chunk. Leaving indentation-markers in
           // `vendor` created vendor → editor-core and preloaded ~486KB on home.

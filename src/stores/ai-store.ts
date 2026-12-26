@@ -5,22 +5,20 @@ import type { AiConfig } from '@/lib/ai/provider'
 const aiDb = createStore('typsmthng-ai', 'ai')
 const AI_SETTINGS_KEY = 'ai-settings'
 
-export type AiProtocol = 'openai' | 'anthropic'
+export type AiProtocol = AiConfig['protocol']
 
-interface AiSettings {
+interface AiSettings extends AiConfig {
   enabled: boolean
-  protocol: AiProtocol
-  baseUrl: string
-  apiKey: string
-  model: string
-  maxTokens: number
+  rememberKey: boolean
 }
 
 interface AiState extends AiSettings {
+  loaded: boolean
   setEnabled: (enabled: boolean) => void
   setProtocol: (protocol: AiProtocol) => void
   setBaseUrl: (baseUrl: string) => void
   setApiKey: (apiKey: string) => void
+  setRememberKey: (rememberKey: boolean) => void
   setModel: (model: string) => void
   setMaxTokens: (maxTokens: number) => void
   loadAiSettings: () => Promise<void>
@@ -31,104 +29,90 @@ const defaults: AiSettings = {
   protocol: 'openai',
   baseUrl: '',
   apiKey: '',
+  rememberKey: false,
   model: '',
   maxTokens: 4096,
 }
 
-let persistTimer: ReturnType<typeof setTimeout> | null = null
-const PERSIST_DEBOUNCE_MS = 300
+let pending: { timer: ReturnType<typeof setTimeout>; settings: AiSettings } | null = null
+let revision = 0
 
-/** Bumped by every setter so a slow hydration read can't clobber newer edits. */
-let settingsRevision = 0
-
-function persistAiSettings(settings: AiSettings) {
-  if (persistTimer) clearTimeout(persistTimer)
-  persistTimer = setTimeout(() => {
-    try {
-      idbSet(AI_SETTINGS_KEY, settings, aiDb).catch((err) => {
-        console.warn('Failed to persist AI settings to IDB:', err)
-      })
-    } catch (err) {
-      console.warn('Failed to persist AI settings to IDB:', err)
-    }
-  }, PERSIST_DEBOUNCE_MS)
-}
-
-function getPersistedFields(state: AiState): AiSettings {
-  return {
-    enabled: state.enabled,
-    protocol: state.protocol,
-    baseUrl: state.baseUrl,
-    apiKey: state.apiKey,
-    model: state.model,
-    maxTokens: state.maxTokens,
+async function flush() {
+  if (!pending) return
+  const { timer, settings } = pending
+  clearTimeout(timer)
+  pending = null
+  try {
+    await idbSet(AI_SETTINGS_KEY, settings, aiDb)
+  } catch {
+    console.warn('Could not save AI settings in this browser.')
   }
 }
 
-export const useAiStore = create<AiState>((set, get) => ({
-  ...defaults,
+if (typeof window !== 'undefined') window.addEventListener('pagehide', flush)
 
-  setEnabled: (enabled) => {
-    settingsRevision += 1
-    set({ enabled })
-    persistAiSettings(getPersistedFields({ ...get(), enabled }))
-  },
+function clampTokens(value: number) {
+  return Math.min(1_000_000, Math.max(0, Math.floor(value) || 0))
+}
 
-  setProtocol: (protocol) => {
-    settingsRevision += 1
-    set({ protocol })
-    persistAiSettings(getPersistedFields({ ...get(), protocol }))
-  },
+export const useAiStore = create<AiState>((set, get) => {
+  const update = (fields: Partial<AiSettings>) => {
+    revision += 1
+    set({ ...fields, loaded: true })
+    const { enabled, protocol, baseUrl, apiKey, rememberKey, model, maxTokens } = get()
+    const settings = { enabled, protocol, baseUrl, apiKey: rememberKey ? apiKey : '', rememberKey, model, maxTokens }
+    if (pending) clearTimeout(pending.timer)
+    pending = { settings, timer: setTimeout(flush, 300) }
+    // Revoke stored secrets immediately, including on a change of provider.
+    if (fields.rememberKey === false || fields.apiKey === '') void flush()
+  }
 
-  setBaseUrl: (baseUrl) => {
-    settingsRevision += 1
-    set({ baseUrl })
-    persistAiSettings(getPersistedFields({ ...get(), baseUrl }))
-  },
-
-  setApiKey: (apiKey) => {
-    settingsRevision += 1
-    set({ apiKey })
-    persistAiSettings(getPersistedFields({ ...get(), apiKey }))
-  },
-
-  setModel: (model) => {
-    settingsRevision += 1
-    set({ model })
-    persistAiSettings(getPersistedFields({ ...get(), model }))
-  },
-
-  setMaxTokens: (maxTokens) => {
-    settingsRevision += 1
-    const clamped = Math.min(1_000_000, Math.max(0, Math.floor(maxTokens) || 0))
-    set({ maxTokens: clamped })
-    persistAiSettings(getPersistedFields({ ...get(), maxTokens: clamped }))
-  },
-
-  loadAiSettings: async () => {
-    try {
-      const revisionAtStart = settingsRevision
-      const saved = await idbGet<AiSettings>(AI_SETTINGS_KEY, aiDb)
-      // A setter ran while the read was in flight; its values are newer.
-      if (settingsRevision !== revisionAtStart) return
-      if (saved) {
-        set({
-          enabled: saved.enabled ?? defaults.enabled,
-          protocol: saved.protocol ?? defaults.protocol,
-          baseUrl: saved.baseUrl ?? defaults.baseUrl,
-          apiKey: saved.apiKey ?? defaults.apiKey,
-          model: saved.model ?? defaults.model,
-          maxTokens: saved.maxTokens ?? defaults.maxTokens,
-        })
+  return {
+    ...defaults,
+    loaded: false,
+    setEnabled: (enabled) => update({ enabled }),
+    setProtocol: (protocol) => {
+      if (protocol !== get().protocol) update({ protocol, apiKey: '', rememberKey: false })
+    },
+    setBaseUrl: (baseUrl) => {
+      if (baseUrl !== get().baseUrl) {
+        update(get().apiKey || get().rememberKey ? { baseUrl, apiKey: '', rememberKey: false } : { baseUrl })
       }
-    } catch (err) {
-      console.warn('Failed to load AI settings from IDB, using defaults:', err)
-    }
-  },
-}))
+    },
+    setApiKey: (apiKey) => update({ apiKey }),
+    setRememberKey: (rememberKey) => update({ rememberKey }),
+    setModel: (model) => update({ model }),
+    setMaxTokens: (maxTokens) => update({ maxTokens: clampTokens(maxTokens) }),
 
-/** Snapshot the current store as a request config for the provider client. */
+    loadAiSettings: async () => {
+      // Returning from home must preserve unsaved fields and a tab-only key.
+      if (get().loaded) return
+      const atStart = revision
+      try {
+        const saved = await idbGet<Partial<AiSettings>>(AI_SETTINGS_KEY, aiDb)
+        if (revision !== atStart || get().loaded) return
+        if (!saved) return set({ loaded: true })
+        const rememberKey = saved.rememberKey === true
+        set({
+          loaded: true,
+          enabled: saved.enabled === true,
+          protocol: saved.protocol === 'anthropic' ? 'anthropic' : 'openai',
+          baseUrl: typeof saved.baseUrl === 'string' ? saved.baseUrl : '',
+          apiKey: rememberKey && typeof saved.apiKey === 'string' ? saved.apiKey : '',
+          rememberKey,
+          model: typeof saved.model === 'string' ? saved.model : '',
+          maxTokens: clampTokens(saved.maxTokens ?? defaults.maxTokens),
+        })
+        // Prior previews saved keys by default. Discard those unconsented keys.
+        if (saved.apiKey && !rememberKey) update({ apiKey: '' })
+      } catch {
+        console.warn('Could not load AI settings in this browser.')
+      }
+    },
+  }
+})
+
 export function getAiConfig(): AiConfig {
   const { protocol, baseUrl, apiKey, model, maxTokens } = useAiStore.getState()
-  return { protocol, baseUrl, apiKey, model, maxTokens }
+  return { protocol, baseUrl: baseUrl.trim(), apiKey: apiKey.trim(), model: model.trim(), maxTokens }
 }

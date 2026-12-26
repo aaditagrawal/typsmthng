@@ -29,6 +29,9 @@ async function ensureParser() {
   return parseLatex
 }
 
+/** Whether the document being converted carries a manual thebibliography. */
+let hasManualBibliography = false
+
 export async function convertLatexToTypst(source: string): Promise<ConversionResult> {
   const parse = await ensureParser()
   const ast = parse(source)
@@ -36,6 +39,7 @@ export async function convertLatexToTypst(source: string): Promise<ConversionRes
   const warnings: ConversionWarning[] = []
   const metadata: ConversionResult['metadata'] = { packages: [] }
 
+  hasManualBibliography = /\\begin\{thebibliography\}/.test(source)
   const typst = emitRoot(ast, warnings, metadata)
   return { typst, warnings, metadata }
 }
@@ -291,6 +295,12 @@ function emitRoot(
   }
 
   const body = emitNodes(bodyNodes, warnings, false).trim()
+  // LaTeX numbers sectioning commands by default, and converted @sec:*
+  // references only resolve against numbered headings.
+  if (/^=+ /m.test(body)) {
+    parts.push('#set heading(numbering: "1.1")')
+    parts.push('')
+  }
   if (body) parts.push(body)
 
   return parts.join('\n') + '\n'
@@ -336,8 +346,17 @@ function emitNodes(
   inMath: boolean,
 ): string {
   const parts: string[] = []
+  let prevWasMathLetter = false
   for (let i = 0; i < nodes.length; i++) {
-    parts.push(emitNode(nodes[i], warnings, inMath))
+    const emitted = emitNode(nodes[i], warnings, inMath)
+    const isStringNode = nodes[i].type === 'string'
+    // Typst math reads adjacent letters as one identifier; the LaTeX parser
+    // hands us math letters as separate string nodes, so keep them separate.
+    if (inMath && isStringNode && prevWasMathLetter && /^[A-Za-z]/.test(emitted)) {
+      parts.push(' ')
+    }
+    parts.push(emitted)
+    prevWasMathLetter = inMath && isStringNode && /[A-Za-z]$/.test(emitted)
   }
   return parts.join('')
 }
@@ -348,8 +367,13 @@ function emitNode(
   inMath: boolean,
 ): string {
   switch (node.type) {
-    case 'string':
-      return (node as Ast.String).content
+    case 'string': {
+      const content = (node as Ast.String).content
+      if (!inMath) return content
+      // Typst math reads a multi-letter run as one identifier, so LaTeX `mc`
+      // must become `m c` to render as adjacent variables.
+      return content.replace(/[A-Za-z]{2,}/g, (run) => run.split('').join(' '))
+    }
 
     case 'whitespace':
       return ' '
@@ -479,6 +503,12 @@ function emitMacro(
         .split(',')
         .map((key) => key.trim())
         .filter((key) => key.length > 0)
+      // With a manual thebibliography the keys label plain blocks, which can
+      // be linked but not @-referenced; without one, keep @key for real
+      // #bibliography() setups.
+      if (hasManualBibliography) {
+        return keys.map((key) => `#link(label("${key}"))[\\[${key}\\]]`).join(' ')
+      }
       return keys.map((key) => `@${key}`).join(' ')
     }
 
@@ -609,15 +639,29 @@ function emitMathMacro(
     return `"${args[0] || ''}"`
   }
 
-  // Escaped special chars in math
-  if (['&', '%', '$', '#', '_', '{', '}', ' ', ',', ';', '!', '\\'].includes(name)) {
-    return emitMacro(macro, warnings, true)
+  // Escaped special chars in math, emitted directly — routing through the
+  // text emitter would bounce straight back here and recurse forever.
+  const mathEscapes: Record<string, string> = {
+    '&': '&',
+    '%': '%',
+    '$': '\\$',
+    '#': '\\#',
+    '{': '{',
+    '}': '}',
+    ' ': ' ',
+    ',': ' ',
+    ';': ' ',
+    '!': '',
+    '\\': '\\\n',
   }
+  if (name in mathEscapes) return mathEscapes[name]
 
-  // Subscript/superscript handled by parser as _ and ^
+  // Subscript/superscript handled by parser as _ and ^; a bare \_ or \^ with
+  // no arguments is an escaped literal instead.
   if (name === '_' || name === '^') {
     const args = getMandatoryArgNodes(macro)
-    const sub = args.length > 0 ? emitNodes(args[0], warnings, true) : ''
+    if (args.length === 0) return `\\${name}`
+    const sub = emitNodes(args[0], warnings, true)
     return `${name}(${sub})`
   }
 
@@ -793,7 +837,12 @@ function emitTable(
 ): string {
   // Parse column spec from args
   const colSpec = getOptionalOrMandatoryArg(env)
-  const numCols = colSpec ? colSpec.replace(/[^lcr|p]/gi, '').length || 3 : 3
+  // Count column specifiers only — separators like | and p-column widths
+  // (braces may already be stripped by the parser) must not inflate it.
+  const cleanedSpec = colSpec
+    ? colSpec.replace(/\{[^}]*\}/g, '').replace(/[\d.]+[a-z]*/g, '')
+    : ''
+  const numCols = (cleanedSpec.match(/[lcrp]/g) || []).length || 3
 
   // Parse rows by splitting on \\
   const rows = splitTableRows(env.content, warnings)
@@ -920,7 +969,9 @@ function emitTableEnv(
   if (caption || label) {
     const parts: string[] = []
     parts.push('#figure(')
-    parts.push(`  ${tableContent.trim()},`)
+    // Inside #figure's argument list we are in code context, so the nested
+    // table call must not carry its own # prefix.
+    parts.push(`  ${tableContent.trim().replace(/^#/, '')},`)
     if (caption) {
       parts.push(`  caption: [${caption}],`)
     }
@@ -948,25 +999,29 @@ function emitBibliography(
   for (const node of env.content) {
     if (node.type === 'macro' && (node as Ast.Macro).content === 'bibitem') {
       if (currentKey) {
-        items.push(`// [${currentKey}] ${currentText.trim()}`)
+        items.push(`#block[\\[${currentKey}\\] ${currentText.trim()}] <${currentKey}>`)
       }
-      currentKey = getArgs(node as Ast.Macro)[0] || ''
-      currentText = ''
+      const macro = node as Ast.Macro
+      currentKey = getArgs(macro)[0] || ''
+      // The parser can absorb the trailing item text into an empty-mark arg,
+      // exactly as it does for \item.
+      const bodyArg = macro.args?.find((a) => a.openMark === '' && a.closeMark === '' && a.content.length > 0)
+      currentText = bodyArg ? emitNodes(bodyArg.content, warnings, false) : ''
     } else {
       currentText += emitNode(node, warnings, false)
     }
   }
 
   if (currentKey) {
-    items.push(`// [${currentKey}] ${currentText.trim()}`)
+    items.push(`#block[\\[${currentKey}\\] ${currentText.trim()}] <${currentKey}>`)
   }
 
   warnings.push({
-    message: 'Manual bibliography converted to comments. Consider using a .bib file with #bibliography().',
+    message: 'Manual bibliography converted to labeled blocks; citations link to them. Consider a .bib file with #bibliography().',
     construct: '\\begin{thebibliography}',
   })
 
-  return '\n// Bibliography\n' + items.join('\n') + '\n'
+  return '\n#heading(numbering: none)[Bibliography]\n' + items.join('\n') + '\n'
 }
 
 // ── Argument extraction helpers ──

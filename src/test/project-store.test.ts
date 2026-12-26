@@ -18,6 +18,7 @@ vi.mock('idb-keyval', () => {
   return {
     createStore: () => 'mock-store',
     get: vi.fn(async (key: string) => store.get(key)),
+    entries: vi.fn(async () => Array.from(store.entries())),
     set: vi.fn(async (key: string, val: unknown) => {
       for (const [prefix, error] of failedKeyPrefixes) {
         if (key.startsWith(prefix)) throw error
@@ -52,6 +53,23 @@ vi.mock('idb-keyval', () => {
     __flushPendingSets: () => {
       const queued = pendingSets.splice(0, pendingSets.length)
       for (const call of queued) call.resolve()
+    },
+  }
+})
+
+// Preserve the controllable per-key delays and quota failures for race tests.
+// The actual read/write transaction is covered with fake-indexeddb separately.
+vi.mock('@/lib/project-transaction', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@/lib/project-transaction')>()
+  return {
+    ...real,
+    commitProject: async (_store: unknown, id: string, expected: string | null,
+      writes: Map<string, unknown>, removals: string[]) => {
+      if (real.revisionOf(mockIdb.__store.get(id) as { revision?: string } | undefined) !== expected) {
+        throw new real.ProjectConflict()
+      }
+      for (const [key, value] of writes) await idbKeyval.set(key, value)
+      for (const key of removals) await idbKeyval.del(key)
     },
   }
 })
@@ -224,6 +242,78 @@ describe('Project Store', () => {
     expect(mainFile?.content).toBe('new content')
   })
 
+  it('keeps a stale tab from overwriting another save and forks only after an edit', async () => {
+    const store = useProjectStore.getState()
+    await store.loadProjects()
+    store.selectProject('default')
+    const original = store.getCurrentProject()!
+    const remote = { ...original, revision: 'another-tab', files: [{ ...original.files[0], content: '= Remote' }] }
+    mockIdb.__store.set('default', remote)
+    await store.saveCurrentProject(true)
+    expect(mockIdb.__store.get('default')).toBe(remote)
+    expect(useProjectStore.getState().storageNotice).toContain('Another tab')
+    store.updateFileContent('/main.typ', '= Local')
+    await store.saveCurrentProject(true)
+    const copy = store.getCurrentProject()!
+    expect(copy.id).not.toBe('default')
+    expect(copy.files[0].content).toBe('= Local')
+    expect(mockIdb.__store.get('default')).toBe(remote)
+    expect(mockIdb.__store.has(copy.id)).toBe(true)
+    expect(localStorage.getItem('typsmthng-recovery-journal')).toBeNull()
+    await store.loadProjects()
+    expect(useProjectStore.getState().projects.map((project) => project.files[0].content).sort())
+      .toEqual(['= Local', '= Remote'])
+  })
+
+  it('recovers an older journal separately from the newer version on disk', async () => {
+    const store = useProjectStore.getState()
+    await store.loadProjects()
+    store.selectProject('default')
+    store.updateFileContent('/main.typ', '= Local')
+    const original = store.getCurrentProject()!
+    mockIdb.__store.set('default', { ...original, revision: 'another-tab', files: [{ ...original.files[0], content: '= Remote' }] })
+    await store.loadProjects()
+    const projects = useProjectStore.getState().projects
+    expect(projects.find((p) => p.id === 'default')?.files[0].content).toBe('= Remote')
+    expect(projects.find((p) => p.id !== 'default')?.files[0].content).toBe('= Local')
+  })
+
+  it('opens the recovered draft even when another tab renamed its file before restart', async () => {
+    const store = useProjectStore.getState()
+    await store.loadProjects()
+    store.selectProject('default')
+    store.updateFileContent('/main.typ', '= Published')
+    await store.saveCurrentProject()
+    const { revision } = mockIdb.__store.get('default') as { revision: string }
+    const key = 'typsmthng-recovery-journal'
+    localStorage.setItem(key, JSON.stringify([{
+      projectId: 'default', path: '/main.typ', writer: 'other-tab', revision, content: '= Unfinished',
+    }]))
+    window.dispatchEvent(new StorageEvent('storage', { key }))
+    await store.renameFile('/main.typ', '/deck.typ')
+    await store.loadProjects()
+    await store.loadProjects()
+    const projects = useProjectStore.getState().projects
+    expect(projects).toHaveLength(2)
+    expect(projects.find((p) => p.id === 'default')?.files.map((f) => f.path)).toEqual(['/deck.typ'])
+    const copy = projects.find((p) => p.id !== 'default')!
+    expect(copy.files.find((f) => f.path === copy.mainFile)?.content).toBe('= Unfinished')
+    expect(copy.files.find((f) => f.path === '/deck.typ')?.content).toBe('= Published')
+    expect(localStorage.getItem('typsmthng-recovery-journal')).toBeNull()
+  })
+
+  it('keeps an intentionally blank main file blank and refuses duplicate creation', async () => {
+    const store = useProjectStore.getState()
+    await store.loadProjects()
+    store.selectProject('default')
+    await expect(store.createFile('/main.typ')).rejects.toThrow(/already exists/)
+    expect(store.getCurrentProject()?.files[0].content).toBe(SAMPLE_DOCUMENT)
+    store.updateFileContent('/main.typ', '')
+    await store.saveCurrentProject()
+    await store.loadProjects()
+    expect(useProjectStore.getState().projects[0].files[0].content).toBe('')
+  })
+
   it('recovers editor content journaled before a debounced IDB save', async () => {
     await useProjectStore.getState().loadProjects()
     useProjectStore.getState().selectProject('default')
@@ -289,6 +379,34 @@ describe('Project Store', () => {
     expect(after).toEqual(before)
     expect(after?.files.find((f) => f.path === '/main.typ')?.content).toBe(SAMPLE_DOCUMENT)
     expect(after?.files.find((f) => f.path === '/existing.typ')?.content).toBe('= keep me')
+  })
+
+  it.each([
+    ['/a', '/b/x'], ['/a', '/b/x/y'], ['/a', '/b/.folder'],
+    ['/a/x', '/b'], ['/a/x/y', '/b'], ['/a/.folder', '/b'],
+    ['/a/x', '/b/x/y'], ['/a/x/y', '/b/x'],
+  ])('keeps files and folders distinct when renaming %s into a tree containing %s', async (path, other) => {
+    const store = useProjectStore.getState()
+    await store.loadProjects()
+    store.selectProject('default')
+    await store.createFilesBatch([{ path, content: 'source' }, { path: other, content: 'destination' }])
+    store.selectFile('/main.typ')
+    const before = store.getCurrentProject()
+
+    const rename = path === '/a' ? store.renameFile('/a', '/b') : store.renameFolder('/a', '/b')
+    await expect(rename).rejects.toThrow('already exists')
+    expect(store.getCurrentProject()).toBe(before)
+    expect(useProjectStore.getState().currentFilePath).toBe('/main.typ')
+  })
+
+  it('can merge non-overlapping folders without treating shared name prefixes as conflicts', async () => {
+    const store = useProjectStore.getState()
+    await store.loadProjects()
+    store.selectProject('default')
+    await store.createFilesBatch([{ path: '/b/xy', content: 'keep' }, { path: '/a/x', content: 'move' }])
+    await store.renameFolder('/a', '/b')
+    expect(useProjectStore.getState().currentFilePath).toBe('/b/x')
+    expect(store.getCurrentProject()?.files.map(f => f.path)).toEqual(['/main.typ', '/b/xy', '/b/x'])
   })
 
   it('rejects renaming a folder when a descendant target exists without mutation', async () => {
@@ -777,11 +895,11 @@ describe('Project Store', () => {
     vi.useFakeTimers()
     await useProjectStore.getState().createFilesBatch([{ path: '/notes.typ', content: '= notes' }])
     const first = getProjectFileIndex(useProjectStore.getState().getCurrentProject())
-    expect(first.searchablePaths).toContain('/notes.typ')
+    expect(first.searchablePathEntries.map((entry) => entry.path)).toContain('/notes.typ')
 
     await useProjectStore.getState().addBinaryFilesBatch([{ path: '/img.png', data: new Uint8Array([1]) }])
     const second = getProjectFileIndex(useProjectStore.getState().getCurrentProject())
-    expect(second.searchablePaths).toContain('/img.png')
+    expect(second.searchablePathEntries.map((entry) => entry.path)).toContain('/img.png')
   })
 
   it('does not clear dirty state when the user types during an in-flight save', async () => {
@@ -808,6 +926,31 @@ describe('Project Store', () => {
     expect(useEditorStore.getState().isDirty).toBe(true)
     expect(useEditorStore.getState().saveStatus).toBe('unsaved')
     useEditorStore.setState({ source: '', isDirty: false, saveStatus: 'saved' })
+  })
+
+  it.each(['changed', 'draft'])('does not acknowledge a new file edited to "%s" during a manual save', async (text) => {
+    const { useEditorStore } = await import('@/stores/editor-store')
+    const store = useProjectStore.getState()
+    await store.loadProjects()
+    store.selectProject('default')
+    store.updateFileContent('/main.typ', 'draft')
+    useEditorStore.getState().setSource('draft')
+    mockIdb.__delayKeys('default')
+    const saving = store.saveCurrentProject(true)
+    await vi.waitFor(() => expect(mockIdb.__pendingSets.some(call => call.key === 'default')).toBe(true))
+
+    await store.createFile('/new.typ')
+    useEditorStore.setState({ source: '', isDirty: false, saveStatus: 'saved' })
+    useEditorStore.getState().setSource(text)
+    mockIdb.__clearDelayKeys()
+    mockIdb.__flushPendingSets()
+    await saving
+
+    expect(mockIdb.__store.get('default')).toMatchObject({ files: [{ path: '/main.typ', content: 'draft' }] })
+    expect(useEditorStore.getState()).toMatchObject({ isDirty: true, saveStatus: 'unsaved', showSaveConfirmation: false })
+    store.updateFileContent('/new.typ', text)
+    await store.saveCurrentProject()
+    expect(useEditorStore.getState()).toMatchObject({ isDirty: false, saveStatus: 'saved' })
   })
 
   it('clears dirty state after save when the editor buffer matches the persisted content', async () => {
@@ -843,5 +986,191 @@ describe('Project Store', () => {
     mockIdb.__clearFailures()
     await useProjectStore.getState().saveProject(id)
     expect(useProjectStore.getState().saveError).toBeNull()
+  })
+
+  it('persists binary payloads as separate bin records and stitches them on load', async () => {
+    await useProjectStore.getState().loadProjects()
+    const { id } = await useProjectStore.getState().createProject('Binary Split')
+    useProjectStore.getState().selectProject(id)
+
+    const bytes = new Uint8Array([1, 2, 3, 4])
+    await useProjectStore.getState().addBinaryFilesBatch([{ path: '/img/logo.png', data: bytes }])
+    await useProjectStore.getState().saveProject(id)
+
+    expect(mockIdb.__store.get(`bin:${id}:/img/logo.png`)).toBe(bytes)
+    const stored = mockIdb.__store.get(id) as {
+      files: Array<{ path: string; isBinary: boolean } & Record<string, unknown>>
+    }
+    const storedBinary = stored.files.find((f) => f.path === '/img/logo.png')
+    expect(storedBinary?.isBinary).toBe(true)
+    expect(storedBinary).not.toHaveProperty('binaryData')
+
+    await useProjectStore.getState().loadProjects()
+    const reloaded = useProjectStore.getState().projects.find((p) => p.id === id)
+    expect(reloaded?.files.find((f) => f.path === '/img/logo.png')?.binaryData).toEqual(bytes)
+    expect(reloaded?.files.find((f) => f.path === '/main.typ')?.isBinary).toBe(false)
+  })
+
+  it('does not rewrite binary payloads on text-only autosave', async () => {
+    await useProjectStore.getState().loadProjects()
+    const { id } = await useProjectStore.getState().createProject('Text Autosave')
+    useProjectStore.getState().selectProject(id)
+
+    const bytes = new Uint8Array([10, 20, 30])
+    vi.useFakeTimers()
+    await useProjectStore.getState().addBinaryFilesBatch([{ path: '/img.png', data: bytes }])
+    await vi.advanceTimersByTimeAsync(2500)
+    expect(mockIdb.__store.get(`bin:${id}:/img.png`)).toBe(bytes)
+
+    vi.mocked(mockIdb.set).mockClear()
+    useProjectStore.getState().updateFileContent('/main.typ', '= one tiny edit')
+    await vi.advanceTimersByTimeAsync(2500)
+
+    const setCalls = vi.mocked(mockIdb.set).mock.calls
+    const projectWrites = setCalls.filter(([key]) => key === id)
+    expect(projectWrites.length).toBeGreaterThan(0)
+    // No bin: namespace writes, and no inline binaryData in the main record.
+    expect(setCalls.some(([key]) => String(key).startsWith('bin:'))).toBe(false)
+    for (const [, val] of projectWrites) {
+      const record = val as { files: Array<Record<string, unknown>> }
+      expect(record.files.some((f) => 'binaryData' in f)).toBe(false)
+    }
+
+    const stored = mockIdb.__store.get(id) as { files: Array<{ path: string; content: string }> }
+    expect(stored.files.find((f) => f.path === '/main.typ')?.content).toBe('= one tiny edit')
+    expect(mockIdb.__store.get(`bin:${id}:/img.png`)).toBe(bytes)
+  })
+
+  it('loads legacy inline-binary records and migrates them to the split layout on save', async () => {
+    const bytes = new Uint8Array([9, 8, 7])
+    mockIdb.__store.set('project-legacy', {
+      id: 'project-legacy',
+      name: 'Legacy',
+      files: [
+        { path: '/main.typ', content: '= Legacy', isBinary: false, lastModified: 1 },
+        { path: '/img.png', content: '', isBinary: true, binaryData: bytes, lastModified: 1 },
+      ],
+      mainFile: '/main.typ',
+      createdAt: 1,
+      updatedAt: 1,
+    })
+
+    await useProjectStore.getState().loadProjects()
+    const loaded = useProjectStore.getState().projects.find((p) => p.id === 'project-legacy')
+    expect(loaded?.files.find((f) => f.path === '/img.png')?.binaryData).toEqual(bytes)
+    // Legacy layout untouched until the next save.
+    expect(mockIdb.__store.has('bin:project-legacy:/img.png')).toBe(false)
+
+    await useProjectStore.getState().saveProject('project-legacy')
+    expect(mockIdb.__store.get('bin:project-legacy:/img.png')).toEqual(bytes)
+    const stored = mockIdb.__store.get('project-legacy') as {
+      files: Array<{ path: string } & Record<string, unknown>>
+    }
+    expect(stored.files.find((f) => f.path === '/img.png')).not.toHaveProperty('binaryData')
+
+    await useProjectStore.getState().loadProjects()
+    const reloaded = useProjectStore.getState().projects.find((p) => p.id === 'project-legacy')
+    expect(reloaded?.files.find((f) => f.path === '/img.png')?.binaryData).toEqual(bytes)
+  })
+
+  it('drops binary files whose payload record is missing and keeps the rest of the project', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const okBytes = new Uint8Array([7])
+    mockIdb.__store.set('project-split', {
+      id: 'project-split',
+      name: 'Split',
+      files: [
+        { path: '/main.typ', content: '= Split', isBinary: false, lastModified: 1 },
+        { path: '/missing.png', content: '', isBinary: true, lastModified: 1 },
+        { path: '/ok.png', content: '', isBinary: true, lastModified: 1 },
+      ],
+      mainFile: '/main.typ',
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    mockIdb.__store.set('bin:project-split:/ok.png', okBytes)
+
+    await useProjectStore.getState().loadProjects()
+
+    const project = useProjectStore.getState().projects.find((p) => p.id === 'project-split')
+    expect(project?.files.map((f) => f.path).sort()).toEqual(['/main.typ', '/ok.png'])
+    expect(project?.files.find((f) => f.path === '/ok.png')?.binaryData).toEqual(okBytes)
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('/missing.png'))
+  })
+
+  it('cascades project deletion to its binary records', async () => {
+    await useProjectStore.getState().loadProjects()
+    const { id } = await useProjectStore.getState().createProject('Doomed Binaries')
+    useProjectStore.getState().selectProject(id)
+    await useProjectStore.getState().addBinaryFilesBatch([
+      { path: '/a.png', data: new Uint8Array([1]) },
+      { path: '/b.png', data: new Uint8Array([2]) },
+    ])
+    await useProjectStore.getState().saveProject(id)
+
+    const binKeysBefore = [...mockIdb.__store.keys()].filter((key) => key.startsWith(`bin:${id}:`))
+    expect(binKeysBefore.sort()).toEqual([`bin:${id}:/a.png`, `bin:${id}:/b.png`])
+
+    await useProjectStore.getState().deleteProject(id)
+
+    expect(mockIdb.__store.has(id)).toBe(false)
+    const binKeysAfter = [...mockIdb.__store.keys()].filter((key) => key.startsWith(`bin:${id}:`))
+    expect(binKeysAfter).toEqual([])
+  })
+
+  it('removes stale binary records when a binary file is renamed or deleted', async () => {
+    await useProjectStore.getState().loadProjects()
+    const { id } = await useProjectStore.getState().createProject('Stale Bins')
+    useProjectStore.getState().selectProject(id)
+    const bytes = new Uint8Array([3, 3])
+    await useProjectStore.getState().addBinaryFilesBatch([{ path: '/img.png', data: bytes }])
+    await useProjectStore.getState().saveProject(id)
+    expect(mockIdb.__store.has(`bin:${id}:/img.png`)).toBe(true)
+
+    await useProjectStore.getState().renameFile('/img.png', '/moved.png')
+    expect(mockIdb.__store.get(`bin:${id}:/moved.png`)).toBe(bytes)
+    expect(mockIdb.__store.has(`bin:${id}:/img.png`)).toBe(false)
+
+    await useProjectStore.getState().deleteFile('/moved.png')
+    const binKeys = [...mockIdb.__store.keys()].filter((key) => key.startsWith(`bin:${id}:`))
+    expect(binKeys).toEqual([])
+  })
+
+  it('writes split records for projects created from scaffolds with binaries', async () => {
+    await useProjectStore.getState().loadProjects()
+    const bytes = new Uint8Array([4, 5, 6])
+    const { id, persisted } = await useProjectStore.getState().createProject('Imported', {
+      mainFile: '/main.typ',
+      files: [
+        { path: '/main.typ', content: '= Imported', isBinary: false },
+        { path: '/logo.png', content: '', isBinary: true, binaryData: bytes },
+      ],
+    })
+
+    expect(persisted).toBe(true)
+    expect(mockIdb.__store.get(`bin:${id}:/logo.png`)).toBe(bytes)
+    const stored = mockIdb.__store.get(id) as {
+      files: Array<{ path: string } & Record<string, unknown>>
+    }
+    expect(stored.files.find((f) => f.path === '/logo.png')).not.toHaveProperty('binaryData')
+  })
+
+  it('surfaces quota errors from binary payload writes and clears them on retry', async () => {
+    await useProjectStore.getState().loadProjects()
+    const { id } = await useProjectStore.getState().createProject('Quota Bin')
+    useProjectStore.getState().selectProject(id)
+    await useProjectStore.getState().addBinaryFilesBatch([{ path: '/big.png', data: new Uint8Array([1]) }])
+
+    mockIdb.__failKeyPrefix('bin:', new DOMException('quota exceeded', 'QuotaExceededError'))
+    await useProjectStore.getState().saveProject(id)
+
+    const saveError = useProjectStore.getState().saveError
+    expect(saveError?.quota).toBe(true)
+    expect(saveError?.message).toContain('storage is full')
+
+    mockIdb.__clearFailures()
+    await useProjectStore.getState().saveProject(id)
+    expect(useProjectStore.getState().saveError).toBeNull()
+    expect(mockIdb.__store.get(`bin:${id}:/big.png`)).toEqual(new Uint8Array([1]))
   })
 })

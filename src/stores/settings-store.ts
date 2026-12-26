@@ -5,6 +5,15 @@ import { useUIStore } from './ui-store'
 const settingsDb = createStore('typsmthng-settings', 'settings')
 const SETTINGS_KEY = 'user-settings'
 
+export const MIN_EDITOR_FONT_SIZE = 8
+export const MAX_EDITOR_FONT_SIZE = 40
+export const DEFAULT_EDITOR_FONT_SIZE = 15
+
+export function clampEditorFontSize(size: number): number {
+  if (!Number.isFinite(size)) return DEFAULT_EDITOR_FONT_SIZE
+  return Math.min(MAX_EDITOR_FONT_SIZE, Math.max(MIN_EDITOR_FONT_SIZE, Math.round(size)))
+}
+
 type Theme = 'light' | 'dark' | 'system'
 
 export type PageSize = 'a3' | 'a4' | 'a5' | 'a6' | 'us-letter' | 'us-legal' | 'iso-b5' | 'presentation-16-9' | 'auto'
@@ -27,6 +36,7 @@ interface Settings {
   compileDelay: number
   lineWrapping: boolean
   lineNumbers: boolean
+  centeredScrolling: boolean
   theme: Theme
   vimMode: boolean
   pageSize: PageSize
@@ -41,6 +51,7 @@ interface SettingsState extends Settings {
   setCompileDelay: (ms: number) => void
   setLineWrapping: (enabled: boolean) => void
   setLineNumbers: (enabled: boolean) => void
+  setCenteredScrolling: (enabled: boolean) => void
   setTheme: (theme: Theme) => void
   setVimMode: (enabled: boolean) => void
   setPageSize: (size: PageSize) => void
@@ -51,11 +62,12 @@ interface SettingsState extends Settings {
 }
 
 const defaults: Settings = {
-  fontSize: 15,
+  fontSize: DEFAULT_EDITOR_FONT_SIZE,
   autoCompile: true,
   compileDelay: 100,
   lineWrapping: true,
   lineNumbers: true,
+  centeredScrolling: false,
   theme: 'dark',
   vimMode: false,
   pageSize: 'auto',
@@ -63,18 +75,16 @@ const defaults: Settings = {
   googleFontsEnabled: true,
 }
 
-let persistTimer: ReturnType<typeof setTimeout> | null = null
-let pendingSettings: Settings | null = null
+// Idle, or one scheduled snapshot. A pending write always owns its timer.
+let pendingPersist: { settings: Settings; timer: ReturnType<typeof setTimeout> } | null = null
+let settingsRevision = 0
 const PERSIST_DEBOUNCE_MS = 300
 
 async function flushPendingSettings() {
-  if (persistTimer) {
-    clearTimeout(persistTimer)
-    persistTimer = null
-  }
-  const settings = pendingSettings
-  pendingSettings = null
-  if (!settings) return
+  if (!pendingPersist) return
+  const { settings, timer } = pendingPersist
+  clearTimeout(timer)
+  pendingPersist = null
   try {
     await idbSet(SETTINGS_KEY, settings, settingsDb)
   } catch (err) {
@@ -83,9 +93,9 @@ async function flushPendingSettings() {
 }
 
 function persistSettings(settings: Settings) {
-  pendingSettings = settings
-  if (persistTimer) clearTimeout(persistTimer)
-  persistTimer = setTimeout(flushPendingSettings, PERSIST_DEBOUNCE_MS)
+  settingsRevision += 1
+  if (pendingPersist) clearTimeout(pendingPersist.timer)
+  pendingPersist = { settings, timer: setTimeout(flushPendingSettings, PERSIST_DEBOUNCE_MS) }
 }
 
 // Changes inside the debounce window would otherwise be lost on tab close.
@@ -100,6 +110,7 @@ function getPersistedFields(state: SettingsState): Settings {
     compileDelay: state.compileDelay,
     lineWrapping: state.lineWrapping,
     lineNumbers: state.lineNumbers,
+    centeredScrolling: state.centeredScrolling,
     theme: state.theme,
     vimMode: state.vimMode,
     pageSize: state.pageSize,
@@ -113,7 +124,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   settingsOpen: false,
 
   setFontSize: (fontSize) => {
-    const clamped = Math.min(24, Math.max(12, fontSize))
+    const clamped = clampEditorFontSize(fontSize)
     set({ fontSize: clamped })
     persistSettings(getPersistedFields({ ...get(), fontSize: clamped }))
   },
@@ -137,6 +148,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   setLineNumbers: (lineNumbers) => {
     set({ lineNumbers })
     persistSettings(getPersistedFields({ ...get(), lineNumbers }))
+  },
+
+  setCenteredScrolling: (centeredScrolling) => {
+    set({ centeredScrolling })
+    persistSettings(getPersistedFields({ ...get(), centeredScrolling }))
   },
 
   setTheme: (theme) => {
@@ -171,15 +187,17 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
 
   loadSettings: async () => {
+    const revision = settingsRevision
     try {
       const saved = await idbGet<Settings>(SETTINGS_KEY, settingsDb)
-      if (saved) {
+      if (saved && revision === settingsRevision) {
         set({
-          fontSize: saved.fontSize ?? defaults.fontSize,
+          fontSize: clampEditorFontSize(saved.fontSize ?? defaults.fontSize),
           autoCompile: saved.autoCompile ?? defaults.autoCompile,
           compileDelay: saved.compileDelay ?? defaults.compileDelay,
           lineWrapping: saved.lineWrapping ?? defaults.lineWrapping,
           lineNumbers: saved.lineNumbers ?? defaults.lineNumbers,
+          centeredScrolling: saved.centeredScrolling ?? defaults.centeredScrolling,
           theme: saved.theme ?? defaults.theme,
           vimMode: saved.vimMode ?? defaults.vimMode,
           pageSize: saved.pageSize ?? defaults.pageSize,

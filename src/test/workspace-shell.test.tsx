@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useProjectStore } from '@/stores/project-store'
+import { ErrorBoundary } from '@/components/layout/error-boundary'
 
 vi.mock('react-resizable-panels', () => ({
   Group: ({ children, className, orientation }: {
@@ -24,6 +25,24 @@ vi.mock('@/components/search/command-search', () => ({ CommandSearch: () => null
 vi.mock('@/components/preview/image-preview-modal', () => ({ ImagePreviewModal: () => null }))
 
 import WorkspaceShell from '@/components/workspace/workspace-shell'
+
+describe('ErrorBoundary lifecycle', () => {
+  it.each([new Error('render failure'), null])('renders fallback and retries for thrown %s', (failure) => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    let shouldThrow = true
+    function Content() {
+      if (shouldThrow) throw failure
+      return <div>Recovered content</div>
+    }
+    render(<ErrorBoundary fallbackMessage="Preview failed"><Content /></ErrorBoundary>)
+    expect(screen.getByText('Preview failed')).toBeInTheDocument()
+    shouldThrow = false
+    fireEvent.click(screen.getByRole('button', { name: 'TRY AGAIN' }))
+    expect(screen.getByText('Recovered content')).toBeInTheDocument()
+    expect(screen.queryByText('Preview failed')).not.toBeInTheDocument()
+    log.mockRestore()
+  })
+})
 
 describe('WorkspaceShell responsive layout', () => {
   let narrow = false
@@ -53,9 +72,7 @@ describe('WorkspaceShell responsive layout', () => {
     const { container } = render(<WorkspaceShell />)
 
     expect(screen.getByTestId('panel-group')).toHaveAttribute('data-orientation', 'horizontal')
-    expect(
-      container.querySelector<HTMLElement>('.workspace-sidebar')?.style.getPropertyValue('--sidebar-w'),
-    ).toBe('240px')
+    expect(container.querySelector<HTMLElement>('.workspace-sidebar')).toHaveStyle({ width: '240px' })
   })
 
   it('switches to a vertical split and overlay-sized sidebar on narrow screens', () => {
@@ -63,15 +80,15 @@ describe('WorkspaceShell responsive layout', () => {
     const { container } = render(<WorkspaceShell />)
 
     expect(screen.getByTestId('panel-group')).toHaveAttribute('data-orientation', 'vertical')
-    expect(
-      container.querySelector<HTMLElement>('.workspace-sidebar')?.style.getPropertyValue('--sidebar-w'),
-    ).toBe('min(85vw, 320px)')
+    expect(container.querySelector<HTMLElement>('.workspace-sidebar')?.style.width).toBe('min(85vw, 320px)')
 
+    const editor = screen.getByText('editor')
     act(() => {
       narrow = false
       listeners.forEach((listener) => listener())
     })
     expect(screen.getByTestId('panel-group')).toHaveAttribute('data-orientation', 'horizontal')
+    expect(screen.getByText('editor')).toBe(editor)
   })
 
   it('closes the overlay sidebar via the scrim and after picking a file on narrow screens', () => {

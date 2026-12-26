@@ -1,4 +1,5 @@
-import { useEffect, useRef, useCallback } from 'react'
+import * as stylex from '@stylexjs/stylex'
+import { useEffect, useRef, useCallback, useState } from 'react'
 import { EditorView, lineNumbers, highlightActiveLine, highlightActiveLineGutter, keymap } from '@codemirror/view'
 import { EditorState, Compartment, Transaction } from '@codemirror/state'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
@@ -17,10 +18,20 @@ import { AiInlinePanel } from './ai-inline-panel'
 import { requestCompile, forceCompile, ensureCompilerReady } from '@/lib/compile-manager'
 import { typstKeymap } from '@/lib/keybindings'
 import { sourceHighlightField } from '@/lib/editor-highlight'
+import { centeredCaretScrollTop } from '@/lib/centered-scrolling'
+import { revealPosition } from '@/lib/editor-jump'
+import { formatEditorDocument } from '@/lib/format-document'
 import { diagnosticField, setDiagnostics } from '@/lib/editor-diagnostics'
 import { useCompileStore } from '@/stores/compile-store'
+import {
+  applyEditorZoom,
+  createWheelZoomAccumulator,
+  editorZoomFromKey,
+  subscribeZoomBadge,
+} from '@/lib/editor-zoom'
 
 // Compartments for live reconfiguration
+const historyCompartment = new Compartment()
 const themeCompartment = new Compartment()
 const vimCompartment = new Compartment()
 const lineNumbersCompartment = new Compartment()
@@ -33,6 +44,18 @@ function fontSizeExtension(fontSize: number) {
   return EditorView.theme({
     '&': { fontSize: `${fontSize}px` },
   })
+}
+
+function centerEditorCaret(view: EditorView) {
+  if (!useSettingsStore.getState().centeredScrolling) return
+  const head = view.state.selection.main.head
+  const block = view.lineBlockAt(head)
+  const viewport = view.scrollDOM.clientHeight
+  if (viewport <= 0) return
+  const maxScroll = Math.max(0, view.scrollDOM.scrollHeight - viewport)
+  const next = Math.min(maxScroll, centeredCaretScrollTop(block.top, block.height, viewport))
+  if (Math.abs(view.scrollDOM.scrollTop - next) < 1) return
+  view.scrollDOM.scrollTop = next
 }
 
 // Per-file cursor/scroll state, keyed by `${projectId}\n${path}` so equal
@@ -50,21 +73,22 @@ function viewStateKey(projectId: string, path: string): string {
 }
 
 /** Copy CodeMirror's authoritative buffer into the project before persistence. */
-function saveLiveEditorBuffer(view: EditorView | null) {
+function saveLiveEditorBuffer(view: EditorView | null, manual = true) {
   if (!view) return
   const projectStore = useProjectStore.getState()
   const path = projectStore.currentFilePath
   if (path) {
     projectStore.updateFileContent(path, view.state.doc.toString())
   }
-  void projectStore.saveCurrentProject()
+  void projectStore.saveCurrentProject(manual)
 }
 
 export function TypstEditor() {
   const editorRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<EditorView | null>(null)
-  const projectSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // Idle, or one pending buffer snapshot with the timer that owns its delivery.
   const pendingProjectSyncRef = useRef<{
+    timer: ReturnType<typeof setTimeout>
     projectId: string
     path: string
     source: string
@@ -83,10 +107,13 @@ export function TypstEditor() {
   const fontSize = useSettingsStore((s) => s.fontSize)
   const lineWrapping = useSettingsStore((s) => s.lineWrapping)
   const showLineNumbers = useSettingsStore((s) => s.lineNumbers)
+  const centeredScrolling = useSettingsStore((s) => s.centeredScrolling)
+  const [zoomBadge, setZoomBadge] = useState<string | null>(null)
 
   const deliverPendingProjectSync = useCallback(() => {
     const pending = pendingProjectSyncRef.current
     if (!pending) return
+    clearTimeout(pending.timer)
     pendingProjectSyncRef.current = null
 
     // Target the project id captured at edit time so a later project switch
@@ -122,10 +149,6 @@ export function TypstEditor() {
   }, [])
 
   const flushPendingProjectSync = useCallback(() => {
-    if (projectSyncTimerRef.current) {
-      clearTimeout(projectSyncTimerRef.current)
-      projectSyncTimerRef.current = null
-    }
     deliverPendingProjectSync()
   }, [deliverPendingProjectSync])
 
@@ -139,16 +162,55 @@ export function TypstEditor() {
       const file = project?.files.find((f) => f.path === path && !f.isBinary)
       baseContent = file ? file.content : null
     }
-    pendingProjectSyncRef.current = { projectId, path, source, baseContent }
-    if (projectSyncTimerRef.current) {
-      clearTimeout(projectSyncTimerRef.current)
+    if (previous) clearTimeout(previous.timer)
+    pendingProjectSyncRef.current = {
+      projectId, path, source, baseContent,
+      timer: setTimeout(deliverPendingProjectSync, PROJECT_SYNC_DELAY_MS),
     }
-
-    projectSyncTimerRef.current = setTimeout(() => {
-      projectSyncTimerRef.current = null
-      deliverPendingProjectSync()
-    }, PROJECT_SYNC_DELAY_MS)
   }, [deliverPendingProjectSync])
+
+  useEffect(() => subscribeZoomBadge(setZoomBadge), [])
+
+  useEffect(() => {
+    const onFormat = () => {
+      const view = viewRef.current
+      if (!view) return
+      void formatEditorDocument(view)
+    }
+    window.addEventListener('typsmthng:format-document', onFormat)
+    return () => window.removeEventListener('typsmthng:format-document', onFormat)
+  }, [])
+
+  // Ctrl+scroll and Ctrl+=/-/0 zoom the editor font. Capture so the browser
+  // page zoom and CodeMirror do not consume the gesture first.
+  useEffect(() => {
+    const node = editorRef.current
+    if (!node) return
+    const wheel = createWheelZoomAccumulator()
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.metaKey) {
+        wheel.reset()
+        return
+      }
+      event.preventDefault()
+      event.stopPropagation()
+      const steps = wheel.push(event.deltaY, event.deltaMode)
+      if (steps !== 0) applyEditorZoom(steps)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      const zoom = editorZoomFromKey(event)
+      if (zoom === null) return
+      event.preventDefault()
+      event.stopPropagation()
+      applyEditorZoom(zoom)
+    }
+    node.addEventListener('wheel', onWheel, { capture: true, passive: false })
+    node.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      node.removeEventListener('wheel', onWheel, { capture: true })
+      node.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [])
 
   // Initialize editor once
   useEffect(() => {
@@ -171,7 +233,7 @@ export function TypstEditor() {
         lineNumbersCompartment.of(settings.lineNumbers ? lineNumbers() : []),
         highlightActiveLine(),
         highlightActiveLineGutter(),
-        history(),
+        historyCompartment.of(history()),
         bracketMatching(),
         closeBrackets(),
         indentOnInput(),
@@ -229,13 +291,25 @@ export function TypstEditor() {
             }
             requestCompile(source, path)
           }
+          // Caret movement recenters. A user scroll does not move the caret,
+          // so it leaves the viewport where the reader put it.
+          if (
+            (update.selectionSet || update.docChanged)
+            && useSettingsStore.getState().centeredScrolling
+          ) {
+            const editor = update.view
+            requestAnimationFrame(() => {
+              if (viewRef.current !== editor) return
+              centerEditorCaret(editor)
+            })
+          }
         }),
       ],
     })
 
     const view = new EditorView({ state, parent: editorRef.current })
     viewRef.current = view
-    useEditorStore.getState().setEditorView(view)
+    useEditorStore.getState().setEditorView(view, flushPendingProjectSync)
 
     // Restore the last cursor/scroll position for the initial file, if any.
     const displayed = displayedFileRef.current
@@ -371,6 +445,12 @@ export function TypstEditor() {
     })
   }, [fontSize])
 
+  useEffect(() => {
+    const view = viewRef.current
+    if (!view || !centeredScrolling) return
+    centerEditorCaret(view)
+  }, [centeredScrolling])
+
   // React to file/project changes — swap document content
   useEffect(() => {
     // Persist pending edits from the previous file before changing documents.
@@ -402,6 +482,13 @@ export function TypstEditor() {
     displayedFileRef.current = { projectId: currentProjectId, path: currentFilePath }
 
     const currentContent = view.state.doc.toString()
+    // Identical text in different files still has different undo and import context.
+    if (switchingFile) {
+      useEditorStore.setState({ showSaveConfirmation: false })
+      view.dispatch({ effects: historyCompartment.reconfigure([]) })
+      view.dispatch({ effects: historyCompartment.reconfigure(history()) })
+      useCompileStore.getState().clearPreview()
+    }
     if (currentContent !== file.content) {
       // Replace entire document content without polluting undo history.
       suppressDocChangeEffectsRef.current = true
@@ -413,12 +500,17 @@ export function TypstEditor() {
         },
         annotations: [Transaction.addToHistory.of(false)],
       })
-
-      forceCompile(file.content, currentFilePath)
+    } else if (switchingFile) {
+      useEditorStore.setState({ source: file.content, isDirty: false, saveStatus: 'saved' })
     }
+    if (switchingFile || currentContent !== file.content) forceCompile(file.content, currentFilePath)
 
-    // Restore this file's last cursor/scroll position, clamped to the doc.
-    if (switchingFile) {
+    // A content-search jump wins over the saved cursor for this file.
+    const jump = useEditorStore.getState().editorJump
+    if (jump && jump.path === currentFilePath) {
+      revealPosition(view, jump.line, jump.column)
+      useEditorStore.getState().clearEditorJump()
+    } else if (switchingFile) {
       const saved = savedViewStates.get(nextKey)
       if (saved) {
         const docLength = view.state.doc.length
@@ -458,7 +550,7 @@ export function TypstEditor() {
   useEffect(() => {
     const saveBeforeLeaving = () => {
       flushPendingProjectSync()
-      saveLiveEditorBuffer(viewRef.current)
+      saveLiveEditorBuffer(viewRef.current, false)
     }
     const handleVisibilityChange = () => {
       if (document.visibilityState !== 'visible') {
@@ -474,12 +566,42 @@ export function TypstEditor() {
   }, [flushPendingProjectSync])
 
   return (
-    <>
-      <div
-        ref={editorRef}
-        className="h-full w-full overflow-hidden bg-(--bg-surface)"
-      />
+    <div
+      ref={editorRef}
+      {...stylex.props(styles.element1)}
+      style={{ background: 'var(--bg-surface)', position: 'relative' }}
+    >
       <AiInlinePanel />
-    </>
+      {zoomBadge && (
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            right: '18px',
+            bottom: '14px',
+            zIndex: 5,
+            pointerEvents: 'none',
+            padding: '4px 8px',
+            borderRadius: '2px',
+            border: '1px solid var(--border-strong)',
+            background: 'var(--bg-elevated)',
+            color: 'var(--text-primary)',
+            fontFamily: 'var(--font-mono)',
+            fontSize: '12px',
+            letterSpacing: '0.04em',
+          }}
+        >
+          {zoomBadge}
+        </div>
+      )}
+    </div>
   )
 }
+
+const styles = stylex.create({
+  "element1": {
+    "height": "100%",
+    "width": "100%",
+    "overflow": "hidden"
+  }
+})

@@ -6,20 +6,23 @@ import {
   MemoryAccessModel,
 } from '@myriaddreamin/typst.ts'
 import rendererWasmUrl from '@myriaddreamin/typst-ts-renderer/pkg/typst_ts_renderer_bg.wasm?url'
-import { version as compilerPackageVersion } from '@myriaddreamin/typst-ts-web-compiler/package.json'
+import compilerWasmUrl from '../../vendor/typst-compiler/compiler_bg.wasm?url'
 import type { Diagnostic } from '@/stores/compile-store'
 import { getPreparedPackageForResolver, ensurePackagesForCompile as ensurePackagesForCompileRegistry } from './universe-registry'
 
-let compiler: Awaited<ReturnType<typeof createTypstCompiler>> | null = null
-let renderer: Awaited<ReturnType<typeof createTypstRenderer>> | null = null
+interface ReadyBackend {
+  compiler: Awaited<ReturnType<typeof createTypstCompiler>>
+  renderer: Awaited<ReturnType<typeof createTypstRenderer>>
+}
+
+// A backend is ready only when both bindings belong to the same initialization.
+let readyBackend: ReadyBackend | null = null
+// Kept separate: a superseded initialization must still settle for its waiters.
 let initPromise: Promise<void> | null = null
 /** Bumped on font/config teardown so in-flight WASM inits cannot publish stale instances. */
 let initGeneration = 0
-// The compiler WASM (~28MB) intentionally stays on the CDN: bundling it locally
-// exceeds the deploy target's 25MiB per-asset limit and would bloat the service
-// worker precache. Pinning the version to the installed package keeps the JS
-// wrapper and the WASM from drifting apart.
-const compilerWasmUrl = `https://cdn.jsdelivr.net/npm/@myriaddreamin/typst-ts-web-compiler@${compilerPackageVersion}/pkg/typst_ts_web_compiler_bg.wasm`
+// The matched local bindings and optimized WASM are checked against a strict
+// 25,000,000-byte budget before every build. The PWA caches WASM on first use.
 
 /** Serializes compile/render ops that mutate shared compiler/renderer session state. */
 let operationChain: Promise<unknown> = Promise.resolve()
@@ -50,8 +53,8 @@ export function configureCompilerBackend(options?: { fontData?: Uint8Array[] }):
   if (sameFontData(nextFontData)) return
 
   additionalFontData = nextFontData
-  compiler = null
-  renderer = null
+  readyBackend = null
+  shadowDigests.clear()
   initGeneration += 1
   // Leave initPromise set so waiters observe the in-flight attempt; generation
   // gating discards stale publishes and callers retry until current config is ready.
@@ -113,7 +116,7 @@ function ensurePackageInAccessModel(spec: unknown): string | undefined {
 }
 
 export function isCompilerReadyBackend(): boolean {
-  return compiler !== null && renderer !== null
+  return readyBackend !== null
 }
 
 export async function initCompilerBackend(): Promise<void> {
@@ -128,7 +131,9 @@ export async function initCompilerBackend(): Promise<void> {
       pendingRef.current = (async () => {
         try {
           const nextCompiler = createTypstCompiler()
-          await nextCompiler.init({
+          const nextRenderer = createTypstRenderer()
+          await Promise.all([nextCompiler.init({
+            getWrapper: () => import('../../vendor/typst-compiler/compiler.js'),
             getModule: () => ({ module_or_path: compilerWasmUrl }),
             beforeBuild: [
               loadFonts(fontsForInit, { assets: ['text'] }),
@@ -137,23 +142,20 @@ export async function initCompilerBackend(): Promise<void> {
                 resolve: (spec: unknown) => ensurePackageInAccessModel(spec),
               }),
             ],
-          })
-
-          const nextRenderer = createTypstRenderer()
-          await nextRenderer.init({
+          }), nextRenderer.init({
             getModule: () => ({ module_or_path: rendererWasmUrl }),
-          })
+          })])
 
           // Config changed while WASM was loading — discard this instance.
           if (generation !== initGeneration) return
 
-          compiler = nextCompiler
-          renderer = nextRenderer
+          readyBackend = { compiler: nextCompiler, renderer: nextRenderer }
+          // Fresh WASM instance starts with an empty shadow VFS.
+          shadowDigests.clear()
         } catch (err) {
           console.error('Failed to initialize compiler:', err)
           if (generation === initGeneration) {
-            compiler = null
-            renderer = null
+            readyBackend = null
           }
           throw err
         } finally {
@@ -213,13 +215,73 @@ export interface CompileOptions {
   wantSvg?: boolean
 }
 
+export interface CompileManifestEntry {
+  path: string
+  /**
+   * Opaque identity for the file's content. Text files use a content digest;
+   * binaries use a caller-assigned identity token (buffers are immutable in
+   * practice — a changed asset is a new Uint8Array). The backend only ever
+   * compares digests for equality.
+   */
+  digest: string
+}
+
+/**
+ * Incremental compile request: the manifest describes the complete set of
+ * files the compiler VFS must contain (including the main file); payloads are
+ * included only for entries the caller believes this compiler context has not
+ * seen yet. The backend keeps its own path -> digest map of what is currently
+ * shadowed, unmaps paths missing from the manifest, applies only mismatched
+ * payloads, and never resets the shadow wholesale.
+ */
+export interface IncrementalCompileRequest {
+  mainFilePath: string
+  manifest: CompileManifestEntry[]
+  textPayloads: Array<{ path: string; content: string }>
+  binaryPayloads: Array<{ path: string; data: Uint8Array }>
+  options?: CompileOptions
+}
+
+export type IncrementalCompileResponse =
+  | { kind: 'result'; result: CompileResult }
+  /**
+   * The caller's belief about this context's VFS was stale: these manifest
+   * entries mismatch the shadowed state and no payload was provided. Nothing
+   * was applied; the caller should resend with the missing payloads included.
+   */
+  | { kind: 'needs-sync'; missingPaths: string[] }
+
+/**
+ * path -> digest of what is currently shadowed in the live compiler instance.
+ * Module state is per-JS-context, so the worker build gets its own copy.
+ */
+const shadowDigests = new Map<string, string>()
+
+/**
+ * typst.ts emits 0-based line:column positions; everything downstream
+ * (display, editor jumps, decorations) expects 1-based. Rebase once here.
+ */
+function rebaseDiagnosticRange(range: string): string {
+  if (!range) return range
+  const rebasePart = (part: string): string => {
+    const [line, col] = part.split(':')
+    const lineNum = Number.parseInt(line, 10)
+    const colNum = Number.parseInt(col, 10)
+    if (!Number.isFinite(lineNum) || !Number.isFinite(colNum)) return part
+    return `${lineNum + 1}:${colNum + 1}`
+  }
+  const dashIdx = range.indexOf('-')
+  if (dashIdx < 0) return rebasePart(range)
+  return `${rebasePart(range.slice(0, dashIdx))}-${rebasePart(range.slice(dashIdx + 1))}`
+}
+
 function normalizeDiagnostics(rawDiags: unknown[] | undefined): Diagnostic[] {
   return (rawDiags ?? []).map((d: unknown) => {
     const diag = d as Record<string, unknown>
     return {
       severity: String(diag.severity || 'error') as Diagnostic['severity'],
       path: String(diag.path || ''),
-      range: String(diag.range || ''),
+      range: rebaseDiagnosticRange(String(diag.range || '')),
       message: String(diag.message || ''),
       package: diag.package ? String(diag.package) : undefined,
     }
@@ -249,13 +311,16 @@ async function compileTypstBackendUnlocked(
   extraBinaryFiles?: Array<{ path: string; data: Uint8Array }>,
   options?: CompileOptions,
 ): Promise<CompileResult> {
-  if (!compiler || !renderer) {
+  if (!readyBackend) {
     throw new Error('Compiler not initialized')
   }
+  const { compiler } = readyBackend
 
   const totalStart = performance.now()
 
   compiler.resetShadow()
+  // Wholesale rewrite without digests: incremental state is now unknown.
+  shadowDigests.clear()
   compiler.addSource(mainFilePath, source)
 
   if (extraFiles) {
@@ -268,6 +333,25 @@ async function compileTypstBackendUnlocked(
       compiler.mapShadow(file.path, file.data)
     }
   }
+
+  return compileAndRenderVectorLocked(mainFilePath, options, totalStart)
+}
+
+/**
+ * Compile the currently shadowed VFS and render page info. Callers must hold
+ * the operation queue and have verified compiler/renderer are initialized.
+ */
+async function compileAndRenderVectorLocked(
+  mainFilePath: string,
+  options: CompileOptions | undefined,
+  totalStart: number,
+): Promise<CompileResult> {
+  if (!readyBackend) {
+    throw new Error('Compiler not initialized')
+  }
+  // Keep the matched bindings for this operation even if config changes while
+  // compiler.compile is awaiting; the next operation observes the new state.
+  const { compiler, renderer } = readyBackend
 
   const compileStart = performance.now()
   const { result: vectorData, diagnostics: rawDiags } = await compiler.compile({
@@ -329,30 +413,80 @@ async function compileTypstBackendUnlocked(
   }
 }
 
-export async function resolveSourceLocBackend(
-  vectorData: Uint8Array,
-  path: Uint32Array,
-): Promise<string | undefined> {
+export async function compileTypstIncrementalBackend(
+  request: IncrementalCompileRequest,
+): Promise<IncrementalCompileResponse> {
   return enqueueCompilerOperation(async () => {
-    if (!renderer) return undefined
+    if (!readyBackend) {
+      throw new Error('Compiler not initialized')
+    }
+    const { compiler } = readyBackend
 
-    let loc: string | undefined
-    await renderer.runWithSession(
-      { format: 'vector', artifactContent: vectorData },
-      async (session) => {
-        loc = session.getSourceLoc(path)
-      },
+    const totalStart = performance.now()
+
+    const textPayloads = new Map<string, string>()
+    for (const file of request.textPayloads) {
+      textPayloads.set(file.path, file.content)
+    }
+    const binaryPayloads = new Map<string, Uint8Array>()
+    for (const file of request.binaryPayloads) {
+      binaryPayloads.set(file.path, file.data)
+    }
+
+    // Defensive resync path: refuse (without applying anything) when the
+    // caller believed we had content that we don't.
+    const missingPaths: string[] = []
+    for (const entry of request.manifest) {
+      if (shadowDigests.get(entry.path) === entry.digest) continue
+      if (textPayloads.has(entry.path) || binaryPayloads.has(entry.path)) continue
+      missingPaths.push(entry.path)
+    }
+    if (missingPaths.length > 0) {
+      return { kind: 'needs-sync' as const, missingPaths }
+    }
+
+    // Unmap files that no longer exist in the project.
+    const manifestPaths = new Set<string>()
+    for (const entry of request.manifest) {
+      manifestPaths.add(entry.path)
+    }
+    for (const path of [...shadowDigests.keys()]) {
+      if (manifestPaths.has(path)) continue
+      compiler.unmapShadow(path)
+      shadowDigests.delete(path)
+    }
+
+    // Apply only new/changed files; unchanged digests are left untouched.
+    for (const entry of request.manifest) {
+      if (shadowDigests.get(entry.path) === entry.digest) continue
+      const content = textPayloads.get(entry.path)
+      if (content !== undefined) {
+        compiler.addSource(entry.path, content)
+      } else {
+        const data = binaryPayloads.get(entry.path)
+        if (data === undefined) continue // unreachable: gated by the missing-paths check
+        compiler.mapShadow(entry.path, data)
+      }
+      shadowDigests.set(entry.path, entry.digest)
+    }
+
+    const result = await compileAndRenderVectorLocked(
+      request.mainFilePath,
+      request.options,
+      totalStart,
     )
-    return loc
+    return { kind: 'result' as const, result }
   })
 }
+
 
 export async function resolveSourceLocBatchBackend(
   vectorData: Uint8Array,
   paths: Uint32Array[],
 ): Promise<Array<string | undefined>> {
   return enqueueCompilerOperation(async () => {
-    if (!renderer || paths.length === 0) return []
+    if (!readyBackend || paths.length === 0) return []
+    const { renderer } = readyBackend
 
     const locs: Array<string | undefined> = new Array(paths.length).fill(undefined)
     await renderer.runWithSession(
@@ -378,11 +512,14 @@ export async function compileToPdfBackend(
   extraBinaryFiles?: Array<{ path: string; data: Uint8Array }>,
 ): Promise<PdfCompileResult> {
   return enqueueCompilerOperation(async () => {
-    if (!compiler) {
+    if (!readyBackend) {
       throw new Error('Compiler not initialized')
     }
+    const { compiler } = readyBackend
 
     compiler.resetShadow()
+    // Wholesale rewrite without digests: incremental state is now unknown.
+    shadowDigests.clear()
     compiler.addSource(mainFilePath, source)
     if (extraFiles) {
       for (const file of extraFiles) {

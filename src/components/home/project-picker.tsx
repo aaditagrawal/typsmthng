@@ -1,3 +1,4 @@
+import * as stylex from '@stylexjs/stylex'
 import { useState, useRef, useEffect, useMemo } from 'react'
 import { useProjectStore, type Project } from '@/stores/project-store'
 import { useSettingsStore } from '@/stores/settings-store'
@@ -17,6 +18,30 @@ import {
 } from '@/lib/builtin-templates'
 import type { LatexImportResult } from '@/lib/project-io'
 import { isLatexPath } from '@/lib/file-classification'
+
+type TemplateInitState =
+  | { status: 'idle' }
+  | { status: 'running' }
+  | { status: 'success'; message: string }
+  | { status: 'error'; message: string }
+
+type MarketplaceState =
+  | { status: 'idle' }
+  | { status: 'searching'; query: string }
+  | { status: 'success'; query: string; results: UniverseMarketplacePackage[] }
+  | { status: 'error'; query: string; message: string }
+
+type LatexImportState =
+  | { status: 'idle' }
+  | { status: 'importing' }
+  | { status: 'success'; result: LatexImportResult }
+  | { status: 'error'; message: string }
+
+type WorkspaceImportState =
+  | { status: 'idle' }
+  | { status: 'importing' }
+  | { status: 'success'; message: string }
+  | { status: 'error'; message: string }
 
 async function loadProjectIo() {
   return import('@/lib/project-io')
@@ -45,11 +70,28 @@ function formatPackageTitle(name: string): string {
   return name.replace(/-/g, ' ').toUpperCase()
 }
 
-function LinkBtn({ children, className, ...rest }: React.ButtonHTMLAttributes<HTMLButtonElement>) {
+/* ── Shared inline link-button style ── */
+const linkBtnBase: React.CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '5px',
+  border: 'none',
+  background: 'transparent',
+  color: 'var(--text-tertiary)',
+  fontFamily: 'var(--font-mono)',
+  fontSize: '11px',
+  letterSpacing: '0.04em',
+  cursor: 'pointer',
+  padding: 0,
+}
+
+function LinkBtn({ children, ...rest }: React.ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
     <button
       type="button"
-      className={`link-btn ${className ?? ''}`}
+      onMouseEnter={(e) => { e.currentTarget.style.color = 'var(--text-primary)' }}
+      onMouseLeave={(e) => { e.currentTarget.style.color = 'var(--text-tertiary)' }}
+      style={linkBtnBase}
       {...rest}
     >
       {children}
@@ -97,10 +139,14 @@ function ProjectCard({
   onRename: (name: string) => void
   onPreloadWorkspace?: () => void
 }) {
-  const [editing, setEditing] = useState(false)
-  const [editName, setEditName] = useState(project.name)
-  const [confirmDelete, setConfirmDelete] = useState(false)
-  const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null)
+  const [mode, setMode] = useState<
+    | { status: 'idle' }
+    | { status: 'renaming'; draft: string }
+    | { status: 'confirm-delete' }
+    | { status: 'menu'; x: number; y: number }
+  >({ status: 'idle' })
+  const editing = mode.status === 'renaming'
+  const confirmDelete = mode.status === 'confirm-delete'
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -113,13 +159,12 @@ function ProjectCard({
   const fileCount = project.files.filter((f) => !f.path.endsWith('/.folder') && !isHiddenInternalPath(f.path)).length
 
   const commitRename = () => {
-    const trimmed = editName.trim()
+    if (mode.status !== 'renaming') return
+    const trimmed = mode.draft.trim()
     if (trimmed && trimmed !== project.name) {
       onRename(trimmed)
-    } else {
-      setEditName(project.name)
     }
-    setEditing(false)
+    setMode({ status: 'idle' })
   }
 
   const contextActions: ContextMenuAction[] = [
@@ -132,8 +177,7 @@ function ProjectCard({
       label: 'Rename',
       icon: <Pencil size={12} />,
       onClick: () => {
-        setEditName(project.name)
-        setEditing(true)
+        setMode({ status: 'renaming', draft: project.name })
       },
     },
     {
@@ -154,7 +198,7 @@ function ProjectCard({
       onContextMenu={(e) => {
         e.preventDefault()
         if (editing) return
-        setContextMenu({ x: e.clientX, y: e.clientY })
+        setMode({ status: 'menu', x: e.clientX, y: e.clientY })
       }}
       onClick={(e) => {
         if (editing || confirmDelete) return
@@ -162,11 +206,20 @@ function ProjectCard({
         onSelect()
       }}
       onFocus={() => onPreloadWorkspace?.()}
+      onBlur={(event) => {
+        if (confirmDelete && !event.currentTarget.contains(event.relatedTarget)) setMode({ status: 'idle' })
+      }}
       onKeyDown={(e) => {
+        if (confirmDelete && e.key === 'Escape') {
+          e.preventDefault()
+          setMode({ status: 'idle' })
+          return
+        }
         if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
           e.preventDefault()
+          if (editing) return
           const rect = e.currentTarget.getBoundingClientRect()
-          setContextMenu({ x: rect.left + rect.width / 2, y: rect.top + 24 })
+          setMode({ status: 'menu', x: rect.left + rect.width / 2, y: rect.top + 24 })
           return
         }
         if (e.key === 'Enter' || e.key === ' ') {
@@ -179,27 +232,47 @@ function ProjectCard({
       role="button"
       aria-label={selectionMode ? `${selected ? 'Deselect' : 'Select'} project ${project.name}` : `Open project ${project.name}`}
       tabIndex={0}
-      className="project-card"
-      data-hoverable={!editing && !confirmDelete}
       style={{
-        '--card-bc': selected ? 'var(--accent)' : 'var(--border-default)',
-        '--card-hover-bc': selected ? 'var(--accent)' : 'var(--border-strong)',
-        '--card-cursor': editing || confirmDelete ? 'default' : 'pointer',
-        '--card-shadow': selected ? 'var(--shadow-accent)' : 'none',
-      } as React.CSSProperties}
-      onMouseEnter={() => { onPreloadWorkspace?.() }}
-      onMouseLeave={() => { if (confirmDelete) setConfirmDelete(false) }}
+        background: 'var(--bg-surface)',
+        border: selected ? '1px solid var(--accent)' : '1px solid var(--border-default)',
+        borderRadius: '2px',
+        padding: '14px 16px',
+        cursor: editing || confirmDelete ? 'default' : 'pointer',
+        transition: 'background 100ms var(--motion-ease-out), border-color 100ms var(--motion-ease-out), box-shadow 100ms var(--motion-ease-out)',
+        fontFamily: 'var(--font-mono)',
+        position: 'relative',
+        boxShadow: selected ? '0 10px 24px color-mix(in srgb, var(--accent) 14%, transparent)' : 'none',
+      }}
+      onMouseEnter={(e) => {
+        onPreloadWorkspace?.()
+        if (!editing && !confirmDelete) {
+          e.currentTarget.style.background = 'var(--bg-hover)'
+          e.currentTarget.style.borderColor = selected ? 'var(--accent)' : 'var(--border-strong)'
+        }
+      }}
+      onMouseLeave={(e) => {
+        e.currentTarget.style.background = 'var(--bg-surface)'
+        e.currentTarget.style.borderColor = selected ? 'var(--accent)' : 'var(--border-default)'
+        if (confirmDelete) setMode({ status: 'idle' })
+      }}
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0, flex: 1 }}>
           {selectionMode && (
             <span
               aria-hidden="true"
-              className="inline-flex items-center justify-center size-4.5 rounded-xs border border-(color:--cb-bc) bg-(--cb-bg) text-(--accent-text) shrink-0"
               style={{
-                '--cb-bc': selected ? 'var(--accent)' : 'var(--border-strong)',
-                '--cb-bg': selected ? 'var(--accent)' : 'transparent',
-              } as React.CSSProperties}
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: '18px',
+                height: '18px',
+                borderRadius: '2px',
+                border: selected ? '1px solid var(--accent)' : '1px solid var(--border-strong)',
+                background: selected ? 'var(--accent)' : 'transparent',
+                color: '#fff',
+                flexShrink: 0,
+              }}
             >
               {selected && <Check size={11} />}
             </span>
@@ -207,29 +280,47 @@ function ProjectCard({
           {editing ? (
             <input
               ref={inputRef}
-              value={editName}
-              onChange={(e) => setEditName(e.target.value)}
+              value={mode.draft}
+              onChange={(e) => setMode({ status: 'renaming', draft: e.target.value })}
               onBlur={commitRename}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') commitRename()
                 if (e.key === 'Escape') {
-                  setEditName(project.name)
-                  setEditing(false)
+                  setMode({ status: 'idle' })
                 }
               }}
               onClick={(e) => e.stopPropagation()}
-              className="bg-(--bg-elevated) border border-(color:--accent) rounded-xs text-(--text-primary) font-mono fs-13 font-bold py-0.5 px-2 outline-none flex-1 min-w-0"
+              style={{
+                background: 'var(--bg-elevated)',
+                border: '1px solid var(--accent)',
+                borderRadius: '2px',
+                color: 'var(--text-primary)',
+                fontFamily: 'var(--font-mono)',
+                fontSize: '13px',
+                fontWeight: 700,
+                padding: '2px 8px',
+                outline: 'none',
+                flex: 1,
+                minWidth: 0,
+              }}
             />
           ) : (
             <span
               onDoubleClick={(e) => {
                 if (selectionMode) return
                 e.stopPropagation()
-                setEditName(project.name)
-                setEditing(true)
+                setMode({ status: 'renaming', draft: project.name })
               }}
-              className="text-(--text-primary) fs-13 font-bold tracking-(--ls) overflow-hidden text-ellipsis whitespace-nowrap flex-1"
-              style={{ '--ls': '0.01em' } as React.CSSProperties}
+              style={{
+                color: 'var(--text-primary)',
+                fontSize: '13px',
+                fontWeight: 700,
+                letterSpacing: '0.01em',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+                flex: 1,
+              }}
             >
               {project.name}
             </span>
@@ -237,16 +328,29 @@ function ProjectCard({
         </div>
         <button
           data-delete-btn
+          aria-label={confirmDelete ? `Confirm deletion of ${project.name}` : `Delete project ${project.name}`}
           onClick={(e) => {
             e.stopPropagation()
             if (confirmDelete) {
               onDelete()
             } else {
-              setConfirmDelete(true)
+              setMode({ status: 'confirm-delete' })
             }
           }}
-          className="inline-flex items-center justify-center size-6 border border-(color:transparent) rounded-xs bg-transparent text-(--del-fg) cursor-pointer transition-colors duration-100 shrink-0"
-          style={{ '--del-fg': confirmDelete ? 'var(--status-error)' : 'var(--text-tertiary)' } as React.CSSProperties}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            width: '24px',
+            height: '24px',
+            border: '1px solid transparent',
+            borderRadius: '2px',
+            background: 'transparent',
+            color: confirmDelete ? 'var(--status-error)' : 'var(--text-tertiary)',
+            cursor: 'pointer',
+            transition: 'color 100ms var(--motion-ease-out)',
+            flexShrink: 0,
+          }}
           title={confirmDelete ? 'Click again to confirm delete' : 'Delete project'}
         >
           <Trash2 size={14} />
@@ -254,28 +358,35 @@ function ProjectCard({
       </div>
 
       {confirmDelete && (
-        <div className="mt-1.5 fs-10 text-(--status-error) tracking-(--ls)" style={{ '--ls': '0.04em' } as React.CSSProperties}>
-          Click trash again to delete
+        <div role="alert" style={{ marginTop: '6px', fontSize: '10px', color: 'var(--status-error)', letterSpacing: '0.04em' }}>
+          Confirm with trash or press Esc to cancel
         </div>
       )}
 
       <div
-        className="flex items-center gap-2.5 mt-2.5 fs-11 text-(--text-tertiary) tracking-(--ls)"
-        style={{ '--ls': '0.02em' } as React.CSSProperties}
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '10px',
+          marginTop: '10px',
+          fontSize: '11px',
+          color: 'var(--text-tertiary)',
+          letterSpacing: '0.02em',
+        }}
       >
-        <span className="inline-flex items-center gap-1">
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
           <FileText size={11} />
           {fileCount} {fileCount === 1 ? 'file' : 'files'}
         </span>
         <span>{formatDate(project.updatedAt)}</span>
       </div>
 
-      {contextMenu && (
+      {mode.status === 'menu' && (
         <ContextMenu
-          x={contextMenu.x}
-          y={contextMenu.y}
+          x={mode.x}
+          y={mode.y}
           actions={contextActions}
-          onClose={() => setContextMenu(null)}
+          onClose={() => setMode((current) => current.status === 'menu' ? { status: 'idle' } : current)}
         />
       )}
     </div>
@@ -295,19 +406,53 @@ function LatexImportMenu({
   onFolder: () => void
   onClose: () => void
 }) {
+  const menuItemStyle: React.CSSProperties = {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+    width: '100%',
+    padding: '7px 12px',
+    background: 'transparent',
+    border: 'none',
+    color: 'var(--text-secondary)',
+    fontFamily: 'var(--font-mono)',
+    fontSize: '11px',
+    letterSpacing: '0.03em',
+    cursor: 'pointer',
+    textAlign: 'left',
+  }
+
+  const handleHover = (e: React.MouseEvent<HTMLButtonElement>, enter: boolean) => {
+    e.currentTarget.style.background = enter ? 'var(--bg-hover)' : 'transparent'
+    e.currentTarget.style.color = enter ? 'var(--text-primary)' : 'var(--text-secondary)'
+  }
+
   return (
     <>
-      <div className="fixed inset-0 z-40" onClick={onClose} />
-      <div className="absolute top-full left-0 mt-1 z-50 bg-(--bg-elevated) border border-(color:--border-strong) rounded-xs py-1 min-w-40">
-        <button className="dropdown-item" onClick={onTexFiles}>
+      <div style={{ position: 'fixed', inset: 0, zIndex: 40 }} onClick={onClose} />
+      <div
+        style={{
+          position: 'absolute',
+          top: '100%',
+          left: 0,
+          marginTop: '4px',
+          zIndex: 50,
+          background: 'var(--bg-elevated)',
+          border: '1px solid var(--border-strong)',
+          borderRadius: '2px',
+          padding: '4px 0',
+          minWidth: '160px',
+        }}
+      >
+        <button style={menuItemStyle} onMouseEnter={(e) => handleHover(e, true)} onMouseLeave={(e) => handleHover(e, false)} onClick={onTexFiles}>
           <FileUp size={12} /> .tex files
         </button>
-        <div className="h-px bg-(--border-default) my-0.5" />
-        <button className="dropdown-item" onClick={onZip}>
+        <div style={{ height: '1px', background: 'var(--border-default)', margin: '2px 0' }} />
+        <button style={menuItemStyle} onMouseEnter={(e) => handleHover(e, true)} onMouseLeave={(e) => handleHover(e, false)} onClick={onZip}>
           <FileArchive size={12} /> .zip archive
         </button>
-        <div className="h-px bg-(--border-default) my-0.5" />
-        <button className="dropdown-item" onClick={onFolder}>
+        <div style={{ height: '1px', background: 'var(--border-default)', margin: '2px 0' }} />
+        <button style={menuItemStyle} onMouseEnter={(e) => handleHover(e, true)} onMouseLeave={(e) => handleHover(e, false)} onClick={onFolder}>
           <FolderUp size={12} /> Folder
         </button>
       </div>
@@ -341,37 +486,40 @@ export function ProjectPicker({
   const [showNewInput, setShowNewInput] = useState(false)
   const [newName, setNewName] = useState('')
   const [initCommand, setInitCommand] = useState('')
-  const [initBusy, setInitBusy] = useState(false)
-  const [initError, setInitError] = useState<string | null>(null)
-  const [initSuccess, setInitSuccess] = useState<string | null>(null)
+  const [initState, setInitState] = useState<TemplateInitState>({ status: 'idle' })
+  const initInFlight = useRef(false)
+  const initBusy = initState.status === 'running'
+  const initError = initState.status === 'error' ? initState.message : null
+  const initSuccess = initState.status === 'success' ? initState.message : null
   const [showTemplateInit, setShowTemplateInit] = useState(false)
   const [marketplaceOpen, setMarketplaceOpen] = useState(false)
   const [marketplaceQuery, setMarketplaceQuery] = useState('')
-  const marketplaceRequest = useMemo(() => ({
-    query: marketplaceQuery.trim(),
-    open: marketplaceOpen,
-  }), [marketplaceQuery, marketplaceOpen])
-  const [marketplaceResponse, setMarketplaceResponse] = useState<{
-    request: typeof marketplaceRequest | null
-    results: UniverseMarketplacePackage[]
-    error: string | null
-  }>({ request: null, results: [], error: null })
-  const marketplaceSearchable = marketplaceRequest.query.length >= MIN_MARKETPLACE_QUERY_LENGTH
-  const marketplaceBusy = marketplaceSearchable && marketplaceResponse.request !== marketplaceRequest
-  const marketplaceError = marketplaceSearchable && !marketplaceBusy ? marketplaceResponse.error : null
-  const marketplaceResults = marketplaceSearchable && !marketplaceBusy ? marketplaceResponse.results : []
+  const [marketplaceState, setMarketplaceState] = useState<MarketplaceState>({ status: 'idle' })
+  const marketplaceSearchable = marketplaceQuery.trim().length >= MIN_MARKETPLACE_QUERY_LENGTH
+  const currentMarketplaceState = !marketplaceSearchable
+    ? { status: 'idle' } as const
+    : marketplaceState.status !== 'idle' && marketplaceState.query === marketplaceQuery.trim()
+    ? marketplaceState
+    : { status: 'searching', query: marketplaceQuery.trim() } as const
+  const marketplaceBusy = currentMarketplaceState.status === 'searching'
+  const marketplaceError = currentMarketplaceState.status === 'error' ? currentMarketplaceState.message : null
+  const marketplaceResults = currentMarketplaceState.status === 'success' ? currentMarketplaceState.results : []
   const newInputRef = useRef<HTMLInputElement>(null)
   const latexFileInputRef = useRef<HTMLInputElement>(null)
   const latexFolderInputRef = useRef<HTMLInputElement>(null)
   const latexZipInputRef = useRef<HTMLInputElement>(null)
-  const [latexBusy, setLatexBusy] = useState(false)
-  const [latexResult, setLatexResult] = useState<LatexImportResult | null>(null)
-  const [latexError, setLatexError] = useState<string | null>(null)
+  const [latexState, setLatexState] = useState<LatexImportState>({ status: 'idle' })
+  const latexInFlight = useRef(false)
+  const latexBusy = latexState.status === 'importing'
+  const latexResult = latexState.status === 'success' ? latexState.result : null
+  const latexError = latexState.status === 'error' ? latexState.message : null
   const [latexMenuOpen, setLatexMenuOpen] = useState(false)
   const importAllInputRef = useRef<HTMLInputElement>(null)
-  const [importAllBusy, setImportAllBusy] = useState(false)
-  const [importAllResult, setImportAllResult] = useState<string | null>(null)
-  const [importAllError, setImportAllError] = useState<string | null>(null)
+  const [importAllState, setImportAllState] = useState<WorkspaceImportState>({ status: 'idle' })
+  const importAllInFlight = useRef(false)
+  const importAllBusy = importAllState.status === 'importing'
+  const importAllResult = importAllState.status === 'success' ? importAllState.message : null
+  const importAllError = importAllState.status === 'error' ? importAllState.message : null
   const [selectionMode, setSelectionMode] = useState(false)
   const [selectedProjectIdsState, setSelectedProjectIds] = useState<string[]>([])
   const [workspaceSheetOpen, setWorkspaceSheetOpen] = useState(false)
@@ -393,23 +541,23 @@ export function ProjectPicker({
   useModalA11y(marketplaceModalRef, marketplaceOpen, () => setMarketplaceOpen(false))
 
   useEffect(() => {
-    const { query, open } = marketplaceRequest
-    if (!open || query.length < MIN_MARKETPLACE_QUERY_LENGTH) return
+    if (!marketplaceOpen) return
+
+    const query = marketplaceQuery.trim()
+    if (query.length < MIN_MARKETPLACE_QUERY_LENGTH) return
 
     let cancelled = false
+
     const timer = setTimeout(() => {
+      setMarketplaceState({ status: 'searching', query })
       void searchUniverseMarketplace(query)
         .then((results) => {
           if (cancelled) return
-          setMarketplaceResponse({ request: marketplaceRequest, results, error: null })
+          setMarketplaceState({ status: 'success', query, results })
         })
         .catch((err) => {
           if (cancelled) return
-          setMarketplaceResponse({
-            request: marketplaceRequest,
-            results: [],
-            error: err instanceof Error ? err.message : 'Failed to fetch marketplace packages',
-          })
+          setMarketplaceState({ status: 'error', query, message: err instanceof Error ? err.message : 'Failed to fetch marketplace packages' })
         })
     }, 160)
 
@@ -417,7 +565,7 @@ export function ProjectPicker({
       cancelled = true
       clearTimeout(timer)
     }
-  }, [marketplaceRequest])
+  }, [marketplaceOpen, marketplaceQuery])
 
   const selectedProjectIds = selectedProjectIdsState.filter((id) => projects.some((project) => project.id === id))
 
@@ -445,16 +593,15 @@ export function ProjectPicker({
     command: string,
     options?: { clearCommandInput?: boolean; closeMarketplace?: boolean; successPrefix?: string },
   ) => {
-    if (initBusy) return
+    if (initInFlight.current) return
 
-    setInitBusy(true)
-    setInitError(null)
-    setInitSuccess(null)
+    initInFlight.current = true
+    setInitState({ status: 'running' })
     try {
       onPreloadWorkspace?.()
       const result = await runInitCommand(command)
       const successPrefix = options?.successPrefix ?? 'Created'
-      setInitSuccess(`${successPrefix} "${result.projectName}" from ${result.resolvedSpec}`)
+      setInitState({ status: 'success', message: `${successPrefix} "${result.projectName}" from ${result.resolvedSpec}` })
       if (options?.clearCommandInput) {
         setInitCommand('')
       }
@@ -462,9 +609,9 @@ export function ProjectPicker({
         setMarketplaceOpen(false)
       }
     } catch (err) {
-      setInitError(err instanceof Error ? err.message : 'Failed to initialize template project')
+      setInitState({ status: 'error', message: err instanceof Error ? err.message : 'Failed to initialize template project' })
     } finally {
-      setInitBusy(false)
+      initInFlight.current = false
     }
   }
 
@@ -476,28 +623,27 @@ export function ProjectPicker({
 
   const handleImportBuiltInTemplate = async (templateId: string) => {
     const template = getBuiltInTemplate(templateId)
-    if (!template || initBusy) return
+    if (!template || initInFlight.current) return
 
-    setInitBusy(true)
-    setInitError(null)
-    setInitSuccess(null)
+    initInFlight.current = true
+    setInitState({ status: 'running' })
     try {
       onPreloadWorkspace?.()
       const scaffold = createBuiltInTemplateScaffold(templateId)
       await createProject(template.suggestedProjectName, scaffold)
-      setInitSuccess(`Created "${template.suggestedProjectName}" from built-in starter`)
+      setInitState({ status: 'success', message: `Created "${template.suggestedProjectName}" from built-in starter` })
       setMarketplaceOpen(false)
     } catch (err) {
-      setInitError(err instanceof Error ? err.message : 'Failed to import built-in starter')
+      setInitState({ status: 'error', message: err instanceof Error ? err.message : 'Failed to import built-in starter' })
     } finally {
-      setInitBusy(false)
+      initInFlight.current = false
     }
   }
 
   const handleMarketplacePrefill = (item: UniverseMarketplacePackage) => {
+    if (initInFlight.current) return
     setInitCommand(item.initCommand)
-    setInitError(null)
-    setInitSuccess(`Prefilled command for @preview/${item.name}`)
+    setInitState({ status: 'success', message: `Prefilled command for @preview/${item.name}` })
     setMarketplaceOpen(false)
   }
 
@@ -513,10 +659,9 @@ export function ProjectPicker({
     // Snapshot before any await: resetting the input's value (done right after
     // this handler is invoked) empties the live FileList it passed us.
     const files = Array.from(fileList)
-    if (files.length === 0 || latexBusy) return
-    setLatexBusy(true)
-    setLatexResult(null)
-    setLatexError(null)
+    if (files.length === 0 || latexInFlight.current) return
+    latexInFlight.current = true
+    setLatexState({ status: 'importing' })
     setLatexMenuOpen(false)
 
     try {
@@ -524,7 +669,7 @@ export function ProjectPicker({
       const firstFile = files[0]
       if (files.length === 1 && /\.zip$/i.test(firstFile.name)) {
         const result = await importLatexZip(firstFile)
-        setLatexResult(result)
+        setLatexState({ status: 'success', result })
         return
       }
 
@@ -541,23 +686,23 @@ export function ProjectPicker({
 
       const hasTeX = entries.some((e) => isLatexPath(e.file.name))
       if (!hasTeX) {
-        setLatexError('No .tex files found. Select files containing at least one .tex file.')
+        setLatexState({ status: 'error', message: 'No .tex files found. Select files containing at least one .tex file.' })
         return
       }
 
       const result = await importLatexProject(entries)
-      setLatexResult(result)
+      setLatexState({ status: 'success', result })
     } catch (err) {
-      setLatexError(err instanceof Error ? err.message : 'Import failed')
+      setLatexState({ status: 'error', message: err instanceof Error ? err.message : 'Import failed' })
     } finally {
-      setLatexBusy(false)
+      latexInFlight.current = false
     }
   }
 
-  const sorted = [...projects].sort((a, b) => b.updatedAt - a.updatedAt)
-  const visibleProjects = selectedHomeWorkspaceId
+  const sorted = useMemo(() => [...projects].sort((a, b) => b.updatedAt - a.updatedAt), [projects])
+  const visibleProjects = useMemo(() => selectedHomeWorkspaceId
     ? sorted.filter((project) => projectWorkspaceAssignments[project.id] === selectedHomeWorkspaceId)
-    : sorted
+    : sorted, [sorted, selectedHomeWorkspaceId, projectWorkspaceAssignments])
   const activeWorkspace = homeWorkspaces.find((workspace) => workspace.id === selectedHomeWorkspaceId) ?? null
   const selectedCount = selectedProjectIds.length
 
@@ -644,20 +789,44 @@ export function ProjectPicker({
     : []
 
   return (
-    <div className="bg-(--bg-app) w-full h-full overflow-auto font-mono">
-      <div className="max-w-190 mx-auto pt-12 px-6 pb-9">
+    <div
+      style={{
+        background: 'var(--bg-app)',
+        width: '100%',
+        height: '100%',
+        overflow: 'auto',
+        fontFamily: 'var(--font-mono)',
+      }}
+    >
+      <div style={{ maxWidth: '760px', margin: '0 auto', padding: '48px 24px 36px' }}>
 
         {/* ── Header ── */}
-        <div className="flex items-center justify-between mb-8">
-          <div className="flex items-center gap-2.5">
-            <span className="inline-flex items-center justify-center size-8 bg-(--accent) text-(--accent-text) font-mono font-bold fs-18 leading-none rounded-xs tracking-(--ls)" style={{ '--ls': '-0.02em' } as React.CSSProperties}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '32px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: '32px',
+                height: '32px',
+                background: 'var(--accent)',
+                color: '#fff',
+                fontFamily: 'var(--font-mono)',
+                fontWeight: 700,
+                fontSize: '18px',
+                lineHeight: 1,
+                borderRadius: '2px',
+                letterSpacing: '-0.02em',
+              }}
+            >
               T
             </span>
-            <span className="fs-17 font-bold tracking-(--ls) text-(--text-primary)" style={{ '--ls': '0.08em' } as React.CSSProperties}>
+            <span style={{ fontSize: '17px', fontWeight: 700, letterSpacing: '0.08em', color: 'var(--text-primary)' }}>
               TYPSMTHNG
             </span>
           </div>
-          <div className="flex items-center gap-4 flex-wrap justify-end">
+          <div style={{ display: 'flex', alignItems: 'center', gap: '16px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
             <ThemeToggle />
             <LinkBtn onClick={onShowGuide}>
               <BookOpen size={12} />
@@ -667,29 +836,49 @@ export function ProjectPicker({
         </div>
 
         <div
-          className="home-panel py-2.5 px-3 mb-5 grid gap-2"
-          style={{ '--panel-tint': '88%', '--panel-blur': '14px' } as React.CSSProperties}
+          style={{
+            background: 'color-mix(in srgb, var(--bg-surface) 88%, transparent)',
+            border: '1px solid var(--border-default)',
+            borderRadius: '2px',
+            padding: '10px 12px',
+            marginBottom: '20px',
+            display: 'grid',
+            gap: '8px',
+            backdropFilter: 'blur(14px)',
+          }}
         >
-          <div className="workspace-bar">
-            <div className="min-w-0">
-              <div className="fs-10 text-(--text-tertiary) tracking-(--ls) mb-2" style={{ '--ls': '0.08em' } as React.CSSProperties}>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'minmax(0, 1fr) auto',
+              gap: '12px',
+              alignItems: 'start',
+            }}
+          >
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: '10px', color: 'var(--text-tertiary)', letterSpacing: '0.08em', marginBottom: '8px' }}>
                 WORKSPACES
               </div>
-              <div className="flex items-center gap-2 flex-wrap">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                 <button
                   type="button"
                   onClick={() => setSelectedHomeWorkspace(null)}
-                  className="border border-(color:--ws-bc) bg-(--ws-bg) text-(--ws-fg) rounded-xs py-1.75 px-3 font-mono fs-11 cursor-pointer whitespace-nowrap"
                   style={{
-                    '--ws-bc': selectedHomeWorkspaceId === null ? 'var(--accent)' : 'var(--border-default)',
-                    '--ws-bg': selectedHomeWorkspaceId === null ? 'var(--accent)' : 'var(--bg-inset)',
-                    '--ws-fg': selectedHomeWorkspaceId === null ? 'var(--accent-text)' : 'var(--text-secondary)',
-                  } as React.CSSProperties}
+                    border: selectedHomeWorkspaceId === null ? '1px solid var(--accent)' : '1px solid var(--border-default)',
+                    background: selectedHomeWorkspaceId === null ? 'var(--accent)' : 'var(--bg-inset)',
+                    color: selectedHomeWorkspaceId === null ? '#fff' : 'var(--text-secondary)',
+                    borderRadius: '2px',
+                    padding: '7px 12px',
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: '11px',
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                  }}
                 >
                   All
                 </button>
                 {homeWorkspaces.map((workspace) => (
-                  <div key={workspace.id} className="inline-flex items-stretch">
+                  <div key={workspace.id} style={{ display: 'inline-flex', alignItems: 'stretch' }}>
                     <button
                       type="button"
                       onClick={() => setSelectedHomeWorkspace(workspace.id)}
@@ -707,12 +896,17 @@ export function ProjectPicker({
                           y: event.clientY,
                         })
                       }}
-                      className="border border-(color:--ws-bc) bg-(--ws-bg) text-(--ws-fg) rounded-l-xs rounded-r-none py-1.75 px-3 font-mono fs-11 cursor-pointer whitespace-nowrap"
                       style={{
-                        '--ws-bc': selectedHomeWorkspaceId === workspace.id ? 'var(--accent)' : 'var(--border-default)',
-                        '--ws-bg': selectedHomeWorkspaceId === workspace.id ? 'var(--accent-muted)' : 'var(--bg-inset)',
-                        '--ws-fg': selectedHomeWorkspaceId === workspace.id ? 'var(--text-primary)' : 'var(--text-secondary)',
-                      } as React.CSSProperties}
+                        border: selectedHomeWorkspaceId === workspace.id ? '1px solid var(--accent)' : '1px solid var(--border-default)',
+                        background: selectedHomeWorkspaceId === workspace.id ? 'var(--accent-muted)' : 'var(--bg-inset)',
+                        color: selectedHomeWorkspaceId === workspace.id ? 'var(--text-primary)' : 'var(--text-secondary)',
+                        borderRadius: '2px 0 0 2px',
+                        padding: '7px 12px',
+                        fontFamily: 'var(--font-mono)',
+                        fontSize: '11px',
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap',
+                      }}
                       title="Double-click to rename. Right-click to delete."
                     >
                       {workspace.name}
@@ -729,11 +923,17 @@ export function ProjectPicker({
                           y: rect.bottom + 4,
                         })
                       }}
-                      className="border border-(color:--ws-bc) border-l-0 bg-(--ws-bg) text-(--text-tertiary) rounded-r-xs rounded-l-none px-1.25 inline-flex items-center cursor-pointer"
                       style={{
-                        '--ws-bc': selectedHomeWorkspaceId === workspace.id ? 'var(--accent)' : 'var(--border-default)',
-                        '--ws-bg': selectedHomeWorkspaceId === workspace.id ? 'var(--accent-muted)' : 'var(--bg-inset)',
-                      } as React.CSSProperties}
+                        border: selectedHomeWorkspaceId === workspace.id ? '1px solid var(--accent)' : '1px solid var(--border-default)',
+                        borderLeft: 'none',
+                        background: selectedHomeWorkspaceId === workspace.id ? 'var(--accent-muted)' : 'var(--bg-inset)',
+                        color: 'var(--text-tertiary)',
+                        borderRadius: '0 2px 2px 0',
+                        padding: '0 5px',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        cursor: 'pointer',
+                      }}
                     >
                       <MoreHorizontal size={12} />
                     </button>
@@ -742,22 +942,48 @@ export function ProjectPicker({
               </div>
             </div>
 
-            <div className="grid justify-items-end content-start gap-3.5 min-w-35">
+            <div
+              style={{
+                display: 'grid',
+                justifyItems: 'end',
+                alignContent: 'start',
+                gap: '14px',
+                minWidth: '140px',
+              }}
+            >
               <button
                 type="button"
                 onClick={() => {
                   setWorkspaceQuickAddOpen((value) => !value)
                   setWorkspaceActionError(null)
                 }}
-                className="inline-flex items-center gap-1.5 border border-(color:--border-default) bg-(--bg-inset) text-(--text-secondary) rounded-xs py-1.5 px-2.5 font-mono fs-10 tracking-(--ls) cursor-pointer whitespace-nowrap"
-                style={{ '--ls': '0.04em' } as React.CSSProperties}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  border: '1px solid var(--border-default)',
+                  background: 'var(--bg-inset)',
+                  color: 'var(--text-secondary)',
+                  borderRadius: '2px',
+                  padding: '6px 10px',
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: '10px',
+                  letterSpacing: '0.04em',
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                }}
               >
                 <Plus size={12} />
                 Add Workspace
               </button>
               <div
-                className="fs-10 text-(--text-tertiary) tracking-(--ls) text-right whitespace-nowrap"
-                style={{ '--ls': '0.04em' } as React.CSSProperties}
+                style={{
+                  fontSize: '10px',
+                  color: 'var(--text-tertiary)',
+                  letterSpacing: '0.04em',
+                  textAlign: 'right',
+                  whiteSpace: 'nowrap',
+                }}
               >
                 {activeWorkspace ? `${visibleProjects.length} in ${activeWorkspace.name}` : `${projects.length} total`}
               </div>
@@ -765,8 +991,16 @@ export function ProjectPicker({
           </div>
 
           {workspaceQuickAddOpen && (
-            <div className="border border-(color:--border-default) rounded-xs p-2.5 grid gap-2">
-              <div className="flex gap-2 flex-wrap">
+            <div
+              style={{
+                border: '1px solid var(--border-default)',
+                borderRadius: '2px',
+                padding: '10px',
+                display: 'grid',
+                gap: '8px',
+              }}
+            >
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                 <input
                   value={workspaceName}
                   onChange={(event) => setWorkspaceName(event.target.value)}
@@ -777,58 +1011,77 @@ export function ProjectPicker({
                       void handleQuickCreateWorkspace()
                     }
                   }}
-                  className="flex-1 min-w-55 bg-(--bg-elevated) border border-(color:--border-strong) rounded-xs text-(--text-primary) font-mono fs-12 py-2 px-2.5 outline-none"
+                  style={{
+                    flex: 1,
+                    minWidth: '220px',
+                    background: 'var(--bg-elevated)',
+                    border: '1px solid var(--border-strong)',
+                    borderRadius: '2px',
+                    color: 'var(--text-primary)',
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: '12px',
+                    padding: '8px 10px',
+                    outline: 'none',
+                  }}
                 />
                 <button
                   type="button"
                   onClick={() => { void handleQuickCreateWorkspace() }}
-                  className="border border-(color:--accent) bg-(--accent) text-(--accent-text) rounded-xs px-3 font-mono fs-11 cursor-pointer"
+                  style={{
+                    border: '1px solid var(--accent)',
+                    background: 'var(--accent)',
+                    color: '#fff',
+                    borderRadius: '2px',
+                    padding: '0 12px',
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: '11px',
+                    cursor: 'pointer',
+                  }}
                 >
                   Create
                 </button>
               </div>
               {workspaceActionError && (
-                <div className="fs-10 text-(--status-error)">{workspaceActionError}</div>
+                <div style={{ fontSize: '10px', color: 'var(--status-error)' }}>{workspaceActionError}</div>
               )}
             </div>
           )}
         </div>
 
         {/* ── Hidden file inputs ── */}
-        <input ref={latexFileInputRef} type="file" accept=".tex" multiple className="hidden"
+        <input ref={latexFileInputRef} type="file" accept=".tex" multiple style={{ display: 'none' }}
           onChange={(e) => { if (e.target.files && e.target.files.length > 0) void handleLatexFiles(e.target.files); e.target.value = '' }}
         />
-        <input ref={latexFolderInputRef} type="file" multiple className="hidden"
+        <input ref={latexFolderInputRef} type="file" multiple style={{ display: 'none' }}
           {...({ webkitdirectory: '', directory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
           onChange={(e) => { if (e.target.files && e.target.files.length > 0) void handleLatexFiles(e.target.files); e.target.value = '' }}
         />
-        <input ref={latexZipInputRef} type="file" accept=".zip" className="hidden"
+        <input ref={latexZipInputRef} type="file" accept=".zip" style={{ display: 'none' }}
           onChange={(e) => { if (e.target.files && e.target.files.length > 0) void handleLatexFiles(e.target.files); e.target.value = '' }}
         />
-        <input ref={importAllInputRef} type="file" accept=".zip" className="hidden"
+        <input ref={importAllInputRef} type="file" accept=".zip" style={{ display: 'none' }}
           onChange={(e) => {
             const file = e.target.files?.[0]
-            if (!file) return
-            setImportAllBusy(true)
-            setImportAllResult(null)
-            setImportAllError(null)
+            e.target.value = ''
+            if (!file || importAllInFlight.current) return
+            importAllInFlight.current = true
+            setImportAllState({ status: 'importing' })
             void loadProjectIo()
               .then(({ importAllProjects }) => importAllProjects(file))
               .then((count) => {
-                setImportAllResult(`Imported ${count} project${count === 1 ? '' : 's'}`)
+                setImportAllState({ status: 'success', message: `Imported ${count} project${count === 1 ? '' : 's'}` })
                 void loadProjects()
               })
               .catch((err) => {
-                setImportAllError(err instanceof Error ? err.message : 'Import failed')
+                setImportAllState({ status: 'error', message: err instanceof Error ? err.message : 'Import failed' })
               })
-              .finally(() => { setImportAllBusy(false) })
-            e.target.value = ''
+              .finally(() => { importAllInFlight.current = false })
           }}
         />
 
         {/* ── Action row ── */}
-        <div className="flex items-center gap-4 mb-5 flex-wrap">
-          <div className="relative">
+        <div style={{ display: 'flex', alignItems: 'center', gap: '16px', marginBottom: '20px', flexWrap: 'wrap' }}>
+          <div style={{ position: 'relative' }}>
             <LinkBtn
               data-testid="template-init-reveal-button"
               onClick={() => setShowTemplateInit((v) => !v)}
@@ -837,14 +1090,13 @@ export function ProjectPicker({
               Templates
             </LinkBtn>
           </div>
-          <div className="relative">
+          <div style={{ position: 'relative' }}>
             <LinkBtn
               onClick={() => setLatexMenuOpen((v) => !v)}
               disabled={latexBusy}
-              className="opacity-(--op)"
-              style={{ '--op': latexBusy ? '0.6' : '1' } as React.CSSProperties}
+              style={{ ...linkBtnBase, opacity: latexBusy ? 0.6 : 1 }}
             >
-              {latexBusy ? <Loader2 size={12} className="animate-spin" /> : <FileUp size={12} />}
+              {latexBusy ? <Loader2 size={12} {...stylex.props(styles.element1)} /> : <FileUp size={12} />}
               {latexBusy ? 'Converting...' : 'Import LaTeX'}
             </LinkBtn>
             {latexMenuOpen && !latexBusy && (
@@ -873,10 +1125,20 @@ export function ProjectPicker({
 
         {selectionMode && (
           <div
-            className="home-panel py-3 px-3.5 mb-4 flex items-center gap-2.5 flex-wrap"
-            style={{ '--panel-tint': '90%', '--panel-blur': '16px' } as React.CSSProperties}
+            style={{
+              background: 'color-mix(in srgb, var(--bg-surface) 90%, transparent)',
+              border: '1px solid var(--border-default)',
+              borderRadius: '2px',
+              padding: '12px 14px',
+              marginBottom: '16px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '10px',
+              flexWrap: 'wrap',
+              backdropFilter: 'blur(16px)',
+            }}
           >
-            <div className="fs-11 text-(--text-secondary)">
+            <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
               {selectedCount === 0 ? 'Choose documents to group.' : `${selectedCount} selected`}
             </div>
             <button
@@ -886,11 +1148,17 @@ export function ProjectPicker({
                 setWorkspaceSheetOpen(true)
                 setWorkspaceActionError(null)
               }}
-              className="border border-(color:--accent) bg-(--accent) text-(--accent-text) rounded-xs py-1.75 px-3 font-mono fs-11 cursor-(--cur) opacity-(--op)"
               style={{
-                '--cur': selectedCount === 0 ? 'default' : 'pointer',
-                '--op': selectedCount === 0 ? '0.5' : '1',
-              } as React.CSSProperties}
+                border: '1px solid var(--accent)',
+                background: 'var(--accent)',
+                color: '#fff',
+                borderRadius: '2px',
+                padding: '7px 12px',
+                fontFamily: 'var(--font-mono)',
+                fontSize: '11px',
+                cursor: selectedCount === 0 ? 'default' : 'pointer',
+                opacity: selectedCount === 0 ? 0.5 : 1,
+              }}
             >
               Add to Workspace
             </button>
@@ -898,7 +1166,16 @@ export function ProjectPicker({
               <button
                 type="button"
                 onClick={() => { void handleWorkspaceAssignment(null) }}
-                className="border border-(color:--border-default) bg-(--bg-inset) text-(--text-secondary) rounded-xs py-1.75 px-3 font-mono fs-11 cursor-pointer"
+                style={{
+                  border: '1px solid var(--border-default)',
+                  background: 'var(--bg-inset)',
+                  color: 'var(--text-secondary)',
+                  borderRadius: '2px',
+                  padding: '7px 12px',
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: '11px',
+                  cursor: 'pointer',
+                }}
               >
                 Remove from Workspace
               </button>
@@ -908,8 +1185,16 @@ export function ProjectPicker({
 
         {/* ── Template init panel (collapsible) ── */}
         {showTemplateInit && (
-          <div className="bg-(--bg-surface) border border-(color:--border-default) rounded-xs py-3.5 px-4 mb-5">
-            <div className="flex gap-2 items-center mb-2.5">
+          <div
+            style={{
+              background: 'var(--bg-surface)',
+              border: '1px solid var(--border-default)',
+              borderRadius: '2px',
+              padding: '14px 16px',
+              marginBottom: '20px',
+            }}
+          >
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginBottom: '10px' }}>
               <input
                 value={marketplaceQuery}
                 onFocus={() => setMarketplaceOpen(true)}
@@ -917,29 +1202,50 @@ export function ProjectPicker({
                 aria-label="Search templates"
                 placeholder="Search templates (ieee, acm, thesis...)"
                 disabled={initBusy}
-                className="flex-1 bg-(--bg-elevated) border border-(color:--border-strong) rounded-xs text-(--text-primary) font-mono fs-12 py-1.5 px-2 outline-none"
+                style={{
+                  flex: 1,
+                  background: 'var(--bg-elevated)',
+                  border: '1px solid var(--border-strong)',
+                  borderRadius: '2px',
+                  color: 'var(--text-primary)',
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: '12px',
+                  padding: '6px 8px',
+                  outline: 'none',
+                }}
               />
               <button
                 data-testid="marketplace-open-button"
                 type="button"
                 onClick={() => setMarketplaceOpen(true)}
                 disabled={initBusy}
-                className="inline-flex items-center justify-center gap-1.25 h-7 rounded-xs border border-(color:--border-strong) bg-(--bg-elevated) text-(--text-primary) px-2 font-mono fs-10 tracking-(--ls) cursor-(--cur) opacity-(--op)"
                 style={{
-                  '--ls': '0.04em',
-                  '--cur': initBusy ? 'default' : 'pointer',
-                  '--op': initBusy ? '0.7' : '1',
-                } as React.CSSProperties}
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '5px',
+                  height: '28px',
+                  borderRadius: '2px',
+                  border: '1px solid var(--border-strong)',
+                  background: 'var(--bg-elevated)',
+                  color: 'var(--text-primary)',
+                  padding: '0 8px',
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: '10px',
+                  letterSpacing: '0.04em',
+                  cursor: initBusy ? 'default' : 'pointer',
+                  opacity: initBusy ? 0.7 : 1,
+                }}
               >
                 <Store size={12} />
                 Browse
               </button>
             </div>
 
-            <div className="fs-10 text-(--text-tertiary) tracking-(--ls) mb-1.5" style={{ '--ls': '0.03em' } as React.CSSProperties}>
+            <div style={{ fontSize: '10px', color: 'var(--text-tertiary)', letterSpacing: '0.03em', marginBottom: '6px' }}>
               Or run directly: typst init @preview/name[:version]
             </div>
-            <div className="flex gap-2 items-center">
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
               <input
                 value={initCommand}
                 onChange={(e) => setInitCommand(e.target.value)}
@@ -947,36 +1253,63 @@ export function ProjectPicker({
                 placeholder="typst init @preview/aero-check:0.1.1"
                 onKeyDown={(e) => { if (e.key === 'Enter') void handleInitFromCommand() }}
                 disabled={initBusy}
-                className="flex-1 bg-(--bg-elevated) border border-(color:--border-strong) rounded-xs text-(--text-primary) font-mono fs-12 py-1.5 px-2 outline-none"
+                style={{
+                  flex: 1,
+                  background: 'var(--bg-elevated)',
+                  border: '1px solid var(--border-strong)',
+                  borderRadius: '2px',
+                  color: 'var(--text-primary)',
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: '12px',
+                  padding: '6px 8px',
+                  outline: 'none',
+                }}
               />
               <button
                 type="button"
                 onClick={() => { void handleInitFromCommand() }}
                 disabled={initBusy || !initCommand.trim()}
-                className="inline-flex items-center justify-center gap-1.25 min-w-18 h-7.5 rounded-xs border border-(color:--accent) bg-(--accent) text-(--accent-text) font-mono fs-11 tracking-(--ls) cursor-(--cur) opacity-(--op)"
                 style={{
-                  '--ls': '0.04em',
-                  '--cur': initBusy ? 'default' : 'pointer',
-                  '--op': initBusy || !initCommand.trim() ? '0.6' : '1',
-                } as React.CSSProperties}
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '5px',
+                  minWidth: '72px',
+                  height: '30px',
+                  borderRadius: '2px',
+                  border: '1px solid var(--accent)',
+                  background: 'var(--accent)',
+                  color: '#fff',
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: '11px',
+                  letterSpacing: '0.04em',
+                  cursor: initBusy ? 'default' : 'pointer',
+                  opacity: initBusy || !initCommand.trim() ? 0.6 : 1,
+                }}
               >
-                {initBusy ? <Loader2 size={12} className="animate-spin" /> : <Terminal size={12} />}
+                {initBusy ? <Loader2 size={12} {...stylex.props(styles.element2)} /> : <Terminal size={12} />}
                 {initBusy ? 'Init...' : 'Run'}
               </button>
             </div>
 
-            <div className="flex gap-1.5 flex-wrap mt-2">
+            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '8px' }}>
               {quickInitCommands.map((item) => (
                 <button
                   key={item.label}
                   type="button"
                   onClick={() => setInitCommand(item.command)}
                   disabled={initBusy}
-                  className="border border-(color:--border-default) bg-(--bg-inset) text-(--text-secondary) rounded-xs py-0.75 px-1.75 font-mono fs-10 tracking-(--ls) cursor-(--cur)"
                   style={{
-                    '--ls': '0.03em',
-                    '--cur': initBusy ? 'default' : 'pointer',
-                  } as React.CSSProperties}
+                    border: '1px solid var(--border-default)',
+                    background: 'var(--bg-inset)',
+                    color: 'var(--text-secondary)',
+                    borderRadius: '2px',
+                    padding: '3px 7px',
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: '10px',
+                    letterSpacing: '0.03em',
+                    cursor: initBusy ? 'default' : 'pointer',
+                  }}
                 >
                   {item.label}
                 </button>
@@ -984,12 +1317,12 @@ export function ProjectPicker({
             </div>
 
             {initError && (
-              <div className="mt-2 text-(--status-error) fs-11">
+              <div style={{ marginTop: '8px', color: 'var(--status-error)', fontSize: '11px' }}>
                 {initError}
               </div>
             )}
             {initSuccess && (
-              <div className="mt-2 text-(--status-success) fs-11">
+              <div style={{ marginTop: '8px', color: 'var(--status-success)', fontSize: '11px' }}>
                 {initSuccess}
               </div>
             )}
@@ -998,13 +1331,25 @@ export function ProjectPicker({
 
         {/* ── Inline feedback banners ── */}
         {latexError && (
-          <div className="banner-error">
-            <div className="fs-11 text-(--status-error)">{latexError}</div>
+          <div
+            style={{
+              background: 'var(--bg-surface)',
+              border: '1px solid color-mix(in srgb, var(--status-error) 50%, transparent)',
+              borderRadius: '2px',
+              padding: '10px 14px',
+              marginBottom: '16px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '8px',
+            }}
+          >
+            <div style={{ fontSize: '11px', color: 'var(--status-error)' }}>{latexError}</div>
             <button
               type="button"
-              onClick={() => setLatexError(null)}
+              onClick={() => setLatexState({ status: 'idle' })}
               aria-label="Dismiss import error"
-              className="size-5 inline-flex items-center justify-center border-none bg-transparent text-(--text-tertiary) cursor-pointer shrink-0"
+              style={{ width: '20px', height: '20px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: 'none', background: 'transparent', color: 'var(--text-tertiary)', cursor: 'pointer', flexShrink: 0 }}
             >
               <X size={12} />
             </button>
@@ -1012,40 +1357,48 @@ export function ProjectPicker({
         )}
 
         {latexResult && (
-          <div className="banner-success">
-            <div className="flex items-center justify-between gap-2">
+          <div
+            style={{
+              background: 'var(--bg-surface)',
+              border: '1px solid color-mix(in srgb, var(--status-success) 50%, transparent)',
+              borderRadius: '2px',
+              padding: '10px 14px',
+              marginBottom: '16px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
               <div>
-                <div className="fs-11 text-(--status-success)">
+                <div style={{ fontSize: '11px', color: 'var(--status-success)' }}>
                   Created &ldquo;{latexResult.projectName}&rdquo; &mdash;{' '}
                   {latexResult.texFilesConverted} .tex {latexResult.texFilesConverted === 1 ? 'file' : 'files'} converted
                   {latexResult.fileCount > latexResult.texFilesConverted && (
-                    <span className="text-(--text-tertiary)">
+                    <span style={{ color: 'var(--text-tertiary)' }}>
                       {' '}+ {latexResult.fileCount - latexResult.texFilesConverted} other {latexResult.fileCount - latexResult.texFilesConverted === 1 ? 'file' : 'files'}
                     </span>
                   )}
                   {latexResult.metadata.documentclass && (
-                    <span className="text-(--text-tertiary) ml-1.5">
+                    <span style={{ color: 'var(--text-tertiary)', marginLeft: '6px' }}>
                       ({latexResult.metadata.documentclass})
                     </span>
                   )}
                 </div>
                 {latexResult.warnings.length > 0 && (
-                  <div className="fs-10 text-(--text-tertiary) mt-1 leading-(--lh)" style={{ '--lh': '1.5' } as React.CSSProperties}>
+                  <div style={{ fontSize: '10px', color: 'var(--text-tertiary)', marginTop: '4px', lineHeight: 1.5 }}>
                     {latexResult.warnings.length} {latexResult.warnings.length === 1 ? 'warning' : 'warnings'}:
                     {latexResult.warnings.slice(0, 5).map((w, i) => (
-                      <div key={i} className="pl-2">&bull; {w.message}</div>
+                      <div key={i} style={{ paddingLeft: '8px' }}>&bull; {w.message}</div>
                     ))}
                     {latexResult.warnings.length > 5 && (
-                      <div className="pl-2">&hellip; and {latexResult.warnings.length - 5} more</div>
+                      <div style={{ paddingLeft: '8px' }}>&hellip; and {latexResult.warnings.length - 5} more</div>
                     )}
                   </div>
                 )}
               </div>
               <button
                 type="button"
-                onClick={() => setLatexResult(null)}
+                onClick={() => setLatexState({ status: 'idle' })}
                 aria-label="Dismiss import result"
-                className="size-5 inline-flex items-center justify-center border-none bg-transparent text-(--text-tertiary) cursor-pointer shrink-0 self-start"
+                style={{ width: '20px', height: '20px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: 'none', background: 'transparent', color: 'var(--text-tertiary)', cursor: 'pointer', flexShrink: 0, alignSelf: 'flex-start' }}
               >
                 <X size={12} />
               </button>
@@ -1054,18 +1407,24 @@ export function ProjectPicker({
         )}
 
         {importAllResult && (
-          <div className="mb-3 fs-11 text-(--status-success) text-center">
+          <div style={{ marginBottom: '12px', fontSize: '11px', color: 'var(--status-success)', textAlign: 'center' }}>
             {importAllResult}
           </div>
         )}
         {importAllError && (
-          <div className="mb-3 fs-11 text-(--status-error) text-center">
+          <div style={{ marginBottom: '12px', fontSize: '11px', color: 'var(--status-error)', textAlign: 'center' }}>
             {importAllError}
           </div>
         )}
 
         {/* ── Project grid ── */}
-        <div className="project-grid">
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))',
+            gap: '10px',
+          }}
+        >
           {visibleProjects.map((project) => (
             <ProjectCard
               key={project.id}
@@ -1113,8 +1472,16 @@ export function ProjectPicker({
 
           {/* New project card */}
           {showNewInput ? (
-            <div className="bg-(--bg-surface) border border-(color:--accent) rounded-xs py-3.5 px-4 font-mono">
-              <div className="fs-10 text-(--text-tertiary) tracking-(--ls) mb-1.5" style={{ '--ls': '0.04em' } as React.CSSProperties}>
+            <div
+              style={{
+                background: 'var(--bg-surface)',
+                border: '1px solid var(--accent)',
+                borderRadius: '2px',
+                padding: '14px 16px',
+                fontFamily: 'var(--font-mono)',
+              }}
+            >
+              <div style={{ fontSize: '10px', color: 'var(--text-tertiary)', letterSpacing: '0.04em', marginBottom: '6px' }}>
                 Project name
               </div>
               <input
@@ -1127,7 +1494,18 @@ export function ProjectPicker({
                   if (e.key === 'Escape') { setShowNewInput(false); setNewName('') }
                 }}
                 placeholder="My Document"
-                className="w-full bg-(--bg-elevated) border border-(color:--border-strong) rounded-xs text-(--text-primary) font-mono fs-13 font-bold py-1.25 px-2 outline-none"
+                style={{
+                  width: '100%',
+                  background: 'var(--bg-elevated)',
+                  border: '1px solid var(--border-strong)',
+                  borderRadius: '2px',
+                  color: 'var(--text-primary)',
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: '13px',
+                  fontWeight: 700,
+                  padding: '5px 8px',
+                  outline: 'none',
+                }}
               />
             </div>
           ) : (
@@ -1135,8 +1513,30 @@ export function ProjectPicker({
               type="button"
               onClick={() => setShowNewInput(true)}
               onFocus={() => onPreloadWorkspace?.()}
-              className="new-project-btn"
-              onMouseEnter={() => { onPreloadWorkspace?.() }}
+              style={{
+                background: 'transparent',
+                border: '1px dashed var(--border-default)',
+                borderRadius: '2px',
+                padding: '14px 16px',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '6px',
+                color: 'var(--text-tertiary)',
+                fontFamily: 'var(--font-mono)',
+                fontSize: '12px',
+                fontWeight: 600,
+                letterSpacing: '0.03em',
+                transition: 'color 100ms var(--motion-ease-out), border-color 100ms var(--motion-ease-out)',
+                minHeight: '80px',
+              }}
+              onMouseEnter={(e) => {
+                onPreloadWorkspace?.()
+                e.currentTarget.style.color = 'var(--accent)'
+                e.currentTarget.style.borderColor = 'var(--accent)'
+              }}
+              onMouseLeave={(e) => { e.currentTarget.style.color = 'var(--text-tertiary)'; e.currentTarget.style.borderColor = 'var(--border-default)' }}
             >
               <Plus size={14} />
               New Project
@@ -1145,7 +1545,17 @@ export function ProjectPicker({
         </div>
 
         {/* ── Footer: export / import ── */}
-        <div className="mt-7 pt-4 border-t border-t-(color:--border-default) flex justify-center gap-4 flex-wrap">
+        <div
+          style={{
+            marginTop: '28px',
+            paddingTop: '16px',
+            borderTop: '1px solid var(--border-default)',
+            display: 'flex',
+            justifyContent: 'center',
+            gap: '16px',
+            flexWrap: 'wrap',
+          }}
+        >
           {projects.length > 0 && (
             <LinkBtn onClick={() => { void loadProjectIo().then(({ exportAllProjects }) => exportAllProjects()) }}>
               <Download size={12} />
@@ -1155,10 +1565,9 @@ export function ProjectPicker({
           <LinkBtn
             onClick={() => importAllInputRef.current?.click()}
             disabled={importAllBusy}
-            className="opacity-(--op)"
-            style={{ '--op': importAllBusy ? '0.6' : '1' } as React.CSSProperties}
+            style={{ ...linkBtnBase, opacity: importAllBusy ? 0.6 : 1 }}
           >
-            {importAllBusy ? <Loader2 size={12} className="animate-spin" /> : <Upload size={12} />}
+            {importAllBusy ? <Loader2 size={12} {...stylex.props(styles.element3)} /> : <Upload size={12} />}
             {importAllBusy ? 'Importing...' : 'Import all'}
           </LinkBtn>
         </div>
@@ -1169,7 +1578,16 @@ export function ProjectPicker({
           onClick={(event) => {
             if (event.target === event.currentTarget) setWorkspaceSheetOpen(false)
           }}
-          className="sheet-overlay"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1000,
+            background: 'rgba(0, 0, 0, 0.32)',
+            display: 'flex',
+            alignItems: 'flex-end',
+            justifyContent: 'center',
+            padding: '24px',
+          }}
         >
           <div
             ref={workspaceSheetRef}
@@ -1177,12 +1595,23 @@ export function ProjectPicker({
             aria-modal="true"
             aria-label="Assign workspace"
             tabIndex={-1}
-            className="workspace-sheet"
+            style={{
+              width: '100%',
+              maxWidth: '520px',
+              background: 'color-mix(in srgb, var(--bg-surface) 94%, transparent)',
+              border: '1px solid var(--border-strong)',
+              borderRadius: '2px',
+              padding: '16px',
+              backdropFilter: 'blur(18px)',
+              boxShadow: '0 16px 40px rgba(0, 0, 0, 0.18)',
+              display: 'grid',
+              gap: '12px',
+            }}
           >
-            <div className="flex items-center justify-between gap-3">
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
               <div>
-                <div className="fs-12 text-(--text-primary) font-bold">Assign Workspace</div>
-                <div className="fs-10 text-(--text-tertiary) mt-0.5">
+                <div style={{ fontSize: '12px', color: 'var(--text-primary)', fontWeight: 700 }}>Assign Workspace</div>
+                <div style={{ fontSize: '10px', color: 'var(--text-tertiary)', marginTop: '2px' }}>
                   Group selected documents on the homepage.
                 </div>
               </div>
@@ -1190,20 +1619,37 @@ export function ProjectPicker({
                 type="button"
                 onClick={() => setWorkspaceSheetOpen(false)}
                 aria-label="Close workspace sheet"
-                className="size-7 rounded-xs border border-(color:--border-default) bg-(--bg-inset) text-(--text-secondary) cursor-pointer"
+                style={{
+                  width: '28px',
+                  height: '28px',
+                  borderRadius: '2px',
+                  border: '1px solid var(--border-default)',
+                  background: 'var(--bg-inset)',
+                  color: 'var(--text-secondary)',
+                  cursor: 'pointer',
+                }}
               >
                 <X size={14} />
               </button>
             </div>
 
             {homeWorkspaces.length > 0 && (
-              <div className="flex gap-2 flex-wrap">
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                 {homeWorkspaces.map((workspace) => (
                   <button
                     key={workspace.id}
                     type="button"
                     onClick={() => { void handleWorkspaceAssignment(workspace.id) }}
-                    className="border border-(color:--border-default) bg-(--bg-inset) text-(--text-primary) rounded-xs py-2 px-3 font-mono fs-11 cursor-pointer"
+                    style={{
+                      border: '1px solid var(--border-default)',
+                      background: 'var(--bg-inset)',
+                      color: 'var(--text-primary)',
+                      borderRadius: '2px',
+                      padding: '8px 12px',
+                      fontFamily: 'var(--font-mono)',
+                      fontSize: '11px',
+                      cursor: 'pointer',
+                    }}
                   >
                     {workspace.name}
                   </button>
@@ -1211,12 +1657,20 @@ export function ProjectPicker({
               </div>
             )}
 
-            <div className="border border-(color:--border-default) rounded-xs p-3 grid gap-2">
-              <div className="flex items-center gap-2">
+            <div
+              style={{
+                border: '1px solid var(--border-default)',
+                borderRadius: '2px',
+                padding: '12px',
+                display: 'grid',
+                gap: '8px',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <FolderPlus size={14} color="var(--text-secondary)" />
-                <div className="fs-11 text-(--text-secondary)">New workspace</div>
+                <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>New workspace</div>
               </div>
-              <div className="flex gap-2">
+              <div style={{ display: 'flex', gap: '8px' }}>
                 <input
                   value={workspaceName}
                   onChange={(event) => setWorkspaceName(event.target.value)}
@@ -1227,18 +1681,37 @@ export function ProjectPicker({
                       void handleCreateWorkspace()
                     }
                   }}
-                  className="flex-1 bg-(--bg-elevated) border border-(color:--border-strong) rounded-xs text-(--text-primary) font-mono fs-12 py-2 px-2.5 outline-none"
+                  style={{
+                    flex: 1,
+                    background: 'var(--bg-elevated)',
+                    border: '1px solid var(--border-strong)',
+                    borderRadius: '2px',
+                    color: 'var(--text-primary)',
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: '12px',
+                    padding: '8px 10px',
+                    outline: 'none',
+                  }}
                 />
                 <button
                   type="button"
                   onClick={() => { void handleCreateWorkspace() }}
-                  className="border border-(color:--accent) bg-(--accent) text-(--accent-text) rounded-xs px-3 font-mono fs-11 cursor-pointer"
+                  style={{
+                    border: '1px solid var(--accent)',
+                    background: 'var(--accent)',
+                    color: '#fff',
+                    borderRadius: '2px',
+                    padding: '0 12px',
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: '11px',
+                    cursor: 'pointer',
+                  }}
                 >
                   Create
                 </button>
               </div>
               {workspaceActionError && (
-                <div className="fs-10 text-(--status-error)">{workspaceActionError}</div>
+                <div style={{ fontSize: '10px', color: 'var(--status-error)' }}>{workspaceActionError}</div>
               )}
             </div>
           </div>
@@ -1258,7 +1731,16 @@ export function ProjectPicker({
       {marketplaceOpen && (
         <div
           onClick={(event) => { if (event.target === event.currentTarget) setMarketplaceOpen(false) }}
-          className="modal-overlay"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1000,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            background: 'rgba(0, 0, 0, 0.6)',
+            padding: '24px',
+          }}
         >
           <div
             data-testid="marketplace-modal"
@@ -1267,14 +1749,33 @@ export function ProjectPicker({
             aria-modal="true"
             aria-label="Template marketplace"
             tabIndex={-1}
-            className="marketplace-modal"
+            style={{
+              width: '100%',
+              maxWidth: '720px',
+              maxHeight: 'calc(100vh - 48px)',
+              background: 'var(--bg-surface)',
+              border: '1px solid var(--border-strong)',
+              borderRadius: '2px',
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden',
+            }}
           >
-            <div className="flex items-center justify-between gap-2.5 py-3 px-3.5 border-b border-b-(color:--border-default)">
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '10px',
+                padding: '12px 14px',
+                borderBottom: '1px solid var(--border-default)',
+              }}
+            >
               <div>
-                <div className="fs-12 tracking-(--ls) text-(--text-primary) font-bold" style={{ '--ls': '0.06em' } as React.CSSProperties}>
+                <div style={{ fontSize: '12px', letterSpacing: '0.06em', color: 'var(--text-primary)', fontWeight: 700 }}>
                   Template Marketplace
                 </div>
-                <div className="fs-10 text-(--text-tertiary) mt-0.5">
+                <div style={{ fontSize: '10px', color: 'var(--text-tertiary)', marginTop: '2px' }}>
                   Typst Universe packages and built-in starters
                 </div>
               </div>
@@ -1282,14 +1783,19 @@ export function ProjectPicker({
                 type="button"
                 onClick={() => setMarketplaceOpen(false)}
                 aria-label="Close marketplace"
-                className="size-7 inline-flex items-center justify-center border-none rounded-xs bg-transparent text-(--text-secondary) cursor-pointer"
+                style={{
+                  width: '28px', height: '28px',
+                  display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                  border: 'none', borderRadius: '2px', background: 'transparent',
+                  color: 'var(--text-secondary)', cursor: 'pointer',
+                }}
               >
                 <X size={16} />
               </button>
             </div>
 
-            <div className="py-3 px-3.5 border-b border-b-(color:--border-default) grid gap-1.5">
-              <div className="fs-10 text-(--text-tertiary) tracking-(--ls)" style={{ '--ls': '0.03em' } as React.CSSProperties}>
+            <div style={{ padding: '12px 14px', borderBottom: '1px solid var(--border-default)', display: 'grid', gap: '6px' }}>
+              <div style={{ fontSize: '10px', color: 'var(--text-tertiary)', letterSpacing: '0.03em' }}>
                 Search packages (min {MIN_MARKETPLACE_QUERY_LENGTH} characters)
               </div>
               <input
@@ -1298,36 +1804,54 @@ export function ProjectPicker({
                 onChange={(event) => setMarketplaceQuery(event.target.value)}
                 aria-label="Search Typst Universe packages"
                 placeholder="ieee, acm, thesis, conference..."
-                className="w-full bg-(--bg-elevated) border border-(color:--border-strong) rounded-xs text-(--text-primary) font-mono fs-12 py-1.75 px-2 outline-none"
+                style={{
+                  width: '100%',
+                  background: 'var(--bg-elevated)',
+                  border: '1px solid var(--border-strong)',
+                  borderRadius: '2px',
+                  color: 'var(--text-primary)',
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: '12px',
+                  padding: '7px 8px',
+                  outline: 'none',
+                }}
               />
               {initError && (
                 <div
                   data-testid="marketplace-init-error"
-                  className="text-(--status-error) fs-11 leading-(--lh)"
-                  style={{ '--lh': '1.4' } as React.CSSProperties}
+                  style={{ color: 'var(--status-error)', fontSize: '11px', lineHeight: 1.4 }}
                 >
                   {initError}
                 </div>
               )}
             </div>
 
-            <div className="overflow-y-auto py-3 px-3.5 grid gap-3.5">
+            <div style={{ overflowY: 'auto', padding: '12px 14px', display: 'grid', gap: '14px' }}>
               {/* Built-in section */}
               <div>
-                <div className="fs-10 tracking-(--ls) text-(--text-tertiary) mb-1.5" style={{ '--ls': '0.06em' } as React.CSSProperties}>
+                <div style={{ fontSize: '10px', letterSpacing: '0.06em', color: 'var(--text-tertiary)', marginBottom: '6px' }}>
                   BUILT-IN
                 </div>
-                <div className="grid gap-1.5">
+                <div style={{ display: 'grid', gap: '6px' }}>
                   {builtInTemplates.map((template) => (
                     <div
                       key={template.id}
-                      className="border border-(color:--border-default) rounded-xs bg-(--bg-inset) p-2.5 flex items-center justify-between gap-2"
+                      style={{
+                        border: '1px solid var(--border-default)',
+                        borderRadius: '2px',
+                        background: 'var(--bg-inset)',
+                        padding: '10px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '8px',
+                      }}
                     >
                       <div>
-                        <div className="fs-11 tracking-(--ls) text-(--text-primary) font-bold" style={{ '--ls': '0.03em' } as React.CSSProperties}>
+                        <div style={{ fontSize: '11px', letterSpacing: '0.03em', color: 'var(--text-primary)', fontWeight: 700 }}>
                           {template.label}
                         </div>
-                        <div className="fs-10 text-(--text-secondary) mt-0.5 leading-(--lh)" style={{ '--lh': '1.4' } as React.CSSProperties}>
+                        <div style={{ fontSize: '10px', color: 'var(--text-secondary)', marginTop: '2px', lineHeight: 1.4 }}>
                           {template.description}
                         </div>
                       </div>
@@ -1336,12 +1860,13 @@ export function ProjectPicker({
                         type="button"
                         onClick={() => { void handleImportBuiltInTemplate(template.id) }}
                         disabled={initBusy}
-                        className="inline-flex items-center justify-center gap-1.25 border border-(color:--accent) bg-(--accent) text-(--accent-text) rounded-xs h-6.5 px-2 font-mono fs-10 tracking-(--ls) cursor-(--cur) opacity-(--op) shrink-0"
                         style={{
-                          '--ls': '0.04em',
-                          '--cur': initBusy ? 'default' : 'pointer',
-                          '--op': initBusy ? '0.7' : '1',
-                        } as React.CSSProperties}
+                          display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '5px',
+                          border: '1px solid var(--accent)', background: 'var(--accent)', color: '#fff',
+                          borderRadius: '2px', height: '26px', padding: '0 8px',
+                          fontFamily: 'var(--font-mono)', fontSize: '10px', letterSpacing: '0.04em',
+                          cursor: initBusy ? 'default' : 'pointer', opacity: initBusy ? 0.7 : 1, flexShrink: 0,
+                        }}
                       >
                         <Download size={11} />
                         Import
@@ -1353,75 +1878,82 @@ export function ProjectPicker({
 
               {/* Universe section */}
               <div>
-                <div className="fs-10 tracking-(--ls) text-(--text-tertiary) mb-1.5" style={{ '--ls': '0.06em' } as React.CSSProperties}>
+                <div style={{ fontSize: '10px', letterSpacing: '0.06em', color: 'var(--text-tertiary)', marginBottom: '6px' }}>
                   TYPST UNIVERSE
                 </div>
 
                 {marketplaceQuery.trim().length < MIN_MARKETPLACE_QUERY_LENGTH && (
-                  <div className="dashed-note">
+                  <div style={{ border: '1px dashed var(--border-default)', borderRadius: '2px', padding: '10px', color: 'var(--text-tertiary)', fontSize: '11px' }}>
                     Type at least {MIN_MARKETPLACE_QUERY_LENGTH} characters to search.
                   </div>
                 )}
 
                 {marketplaceBusy && (
-                  <div className="border border-(color:--border-default) rounded-xs p-2.5 text-(--text-secondary) fs-11 inline-flex items-center gap-1.5">
-                    <Loader2 size={12} className="animate-spin" />
+                  <div style={{ border: '1px solid var(--border-default)', borderRadius: '2px', padding: '10px', color: 'var(--text-secondary)', fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                    <Loader2 size={12} {...stylex.props(styles.element4)} />
                     Searching...
                   </div>
                 )}
 
                 {!marketplaceBusy && marketplaceError && (
-                  <div className="marketplace-error-box">
+                  <div style={{ border: '1px solid color-mix(in srgb, var(--status-error) 60%, transparent)', borderRadius: '2px', padding: '10px', color: 'var(--status-error)', fontSize: '11px' }}>
                     {marketplaceError}
                   </div>
                 )}
 
-                {!marketplaceBusy && !marketplaceError && marketplaceQuery.trim().length >= MIN_MARKETPLACE_QUERY_LENGTH && marketplaceResults.length === 0 && (
-                  <div className="dashed-note">
+                {currentMarketplaceState.status === 'success' && marketplaceResults.length === 0 && (
+                  <div style={{ border: '1px dashed var(--border-default)', borderRadius: '2px', padding: '10px', color: 'var(--text-tertiary)', fontSize: '11px' }}>
                     No packages matched your query.
                   </div>
                 )}
 
                 {!marketplaceBusy && marketplaceResults.length > 0 && (
-                  <div className="grid gap-1.5">
+                  <div style={{ display: 'grid', gap: '6px' }}>
                     {marketplaceResults.map((item) => (
                       <div
                         key={`${item.name}:${item.latestVersion}`}
-                        className="border border-(color:--border-default) rounded-xs bg-(--bg-inset) p-2.5 grid gap-1.5"
+                        style={{
+                          border: '1px solid var(--border-default)',
+                          borderRadius: '2px',
+                          background: 'var(--bg-inset)',
+                          padding: '10px',
+                          display: 'grid',
+                          gap: '6px',
+                        }}
                       >
-                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
                           <div>
-                            <span className="fs-11 text-(--text-primary) tracking-(--ls) font-bold" style={{ '--ls': '0.03em' } as React.CSSProperties}>
+                            <span style={{ fontSize: '11px', color: 'var(--text-primary)', letterSpacing: '0.03em', fontWeight: 700 }}>
                               {formatPackageTitle(item.name)}
                             </span>
-                            <span className="fs-10 text-(--text-tertiary) ml-2">
+                            <span style={{ fontSize: '10px', color: 'var(--text-tertiary)', marginLeft: '8px' }}>
                               @preview/{item.name}:{item.latestVersion}
                             </span>
                           </div>
                           {item.isTemplate ? (
-                            <span className="badge-template">
+                            <span style={{ fontSize: '10px', padding: '1px 5px', border: '1px solid color-mix(in srgb, var(--status-success) 50%, transparent)', color: 'var(--status-success)', borderRadius: '2px', letterSpacing: '0.03em' }}>
                               Template
                             </span>
                           ) : (
-                            <span className="badge-package">
+                            <span style={{ fontSize: '10px', padding: '1px 5px', border: '1px solid var(--border-default)', color: 'var(--text-tertiary)', borderRadius: '2px', letterSpacing: '0.03em' }}>
                               Package
                             </span>
                           )}
                         </div>
 
                         {item.isTemplate ? (
-                          <div className="flex items-center gap-1.5">
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                             <button
                               data-testid={`marketplace-import-${item.name}`}
                               type="button"
                               onClick={() => { void handleMarketplaceImport(item) }}
                               disabled={initBusy}
-                              className="border border-(color:--accent) bg-(--accent) text-(--accent-text) rounded-xs h-6.25 px-2 font-mono fs-10 tracking-(--ls) cursor-(--cur) opacity-(--op)"
                               style={{
-                                '--ls': '0.04em',
-                                '--cur': initBusy ? 'default' : 'pointer',
-                                '--op': initBusy ? '0.7' : '1',
-                              } as React.CSSProperties}
+                                border: '1px solid var(--accent)', background: 'var(--accent)', color: '#fff',
+                                borderRadius: '2px', height: '25px', padding: '0 8px',
+                                fontFamily: 'var(--font-mono)', fontSize: '10px', letterSpacing: '0.04em',
+                                cursor: initBusy ? 'default' : 'pointer', opacity: initBusy ? 0.7 : 1,
+                              }}
                             >
                               Import
                             </button>
@@ -1430,18 +1962,18 @@ export function ProjectPicker({
                               type="button"
                               onClick={() => handleMarketplacePrefill(item)}
                               disabled={initBusy}
-                              className="border border-(color:--border-strong) bg-(--bg-elevated) text-(--text-primary) rounded-xs h-6.25 px-2 font-mono fs-10 tracking-(--ls) cursor-(--cur) opacity-(--op)"
                               style={{
-                                '--ls': '0.04em',
-                                '--cur': initBusy ? 'default' : 'pointer',
-                                '--op': initBusy ? '0.7' : '1',
-                              } as React.CSSProperties}
+                                border: '1px solid var(--border-strong)', background: 'var(--bg-elevated)', color: 'var(--text-primary)',
+                                borderRadius: '2px', height: '25px', padding: '0 8px',
+                                fontFamily: 'var(--font-mono)', fontSize: '10px', letterSpacing: '0.04em',
+                                cursor: initBusy ? 'default' : 'pointer', opacity: initBusy ? 0.7 : 1,
+                              }}
                             >
                               Prefill
                             </button>
                           </div>
                         ) : (
-                          <div className="text-(--text-tertiary) fs-10">
+                          <div style={{ color: 'var(--text-tertiary)', fontSize: '10px' }}>
                             {item.disabledReason}
                           </div>
                         )}
@@ -1457,3 +1989,31 @@ export function ProjectPicker({
     </div>
   )
 }
+
+const spin = stylex.keyframes({ to: { transform: 'rotate(360deg)' } })
+const styles = stylex.create({
+  "element1": {
+    "animationName": spin,
+    "animationDuration": "var(--motion-spinner-duration)",
+    "animationTimingFunction": "linear",
+    "animationIterationCount": "infinite"
+  },
+  "element2": {
+    "animationName": spin,
+    "animationDuration": "var(--motion-spinner-duration)",
+    "animationTimingFunction": "linear",
+    "animationIterationCount": "infinite"
+  },
+  "element3": {
+    "animationName": spin,
+    "animationDuration": "var(--motion-spinner-duration)",
+    "animationTimingFunction": "linear",
+    "animationIterationCount": "infinite"
+  },
+  "element4": {
+    "animationName": spin,
+    "animationDuration": "var(--motion-spinner-duration)",
+    "animationTimingFunction": "linear",
+    "animationIterationCount": "infinite"
+  }
+})

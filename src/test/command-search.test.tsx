@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { CommandSearch } from '@/components/search/command-search'
 import { useEditorStore } from '@/stores/editor-store'
 import { useProjectStore } from '@/stores/project-store'
@@ -14,19 +14,7 @@ const { forceCompile, exportCurrentProjectPdf } = vi.hoisted(() => ({
 vi.mock('@/lib/compile-manager', () => ({ forceCompile }))
 vi.mock('@/lib/pdf-export', () => ({ exportCurrentProjectPdf }))
 
-vi.mock('idb-keyval', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('idb-keyval')>()
-  return { ...actual, set: vi.fn().mockResolvedValue(undefined) }
-})
-
 describe('CommandSearch actions', () => {
-  afterEach(async () => {
-    // Persist pending theme changes before jsdom is torn down.
-    window.dispatchEvent(new Event('pagehide'))
-    await Promise.resolve()
-    vi.restoreAllMocks()
-  })
-
   beforeEach(() => {
     vi.clearAllMocks()
     vi.spyOn(window, 'alert').mockImplementation(() => {})
@@ -51,7 +39,7 @@ describe('CommandSearch actions', () => {
     expect(screen.getByText('Save project')).toBeInTheDocument()
     expect(screen.getByText('Cycle theme')).toBeInTheDocument()
 
-    const input = screen.getByPlaceholderText('SEARCH FILES AND COMMANDS...')
+    const input = screen.getByPlaceholderText('SEARCH FILES, CONTENT, AND COMMANDS...')
     expect(input).toHaveAttribute('role', 'combobox')
     expect(input).toHaveAttribute('aria-controls', 'command-palette-results')
     expect(input).toHaveAttribute('aria-activedescendant', 'command-palette-option-0')
@@ -97,6 +85,26 @@ describe('CommandSearch actions', () => {
     expect(useUIStore.getState().commandSearchOpen).toBe(false)
   })
 
+  it('reopens with a fresh query and the latest editor content', () => {
+    useProjectStore.setState({
+      projects: [{
+        id: 'reopen', name: 'Reopen', mainFile: '/main.typ', createdAt: 1, updatedAt: 1,
+        files: [{ path: '/main.typ', content: 'old text', isBinary: false, lastModified: 1 }],
+      }],
+      currentProjectId: 'reopen', currentFilePath: '/main.typ',
+    })
+    render(<CommandSearch />)
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'old query' } })
+    fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+    act(() => useEditorStore.setState({ source: 'fresh needle' }))
+    act(() => useUIStore.getState().setCommandSearchOpen(true))
+    expect(screen.getByRole('combobox')).toHaveValue('')
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'needle' } })
+    expect(screen.getByText('/main.typ:1:7 fresh needle')).toBeInTheDocument()
+  })
+
   it('keeps settings exclusive, cycles theme, and delegates PDF export', async () => {
     const { rerender } = render(<CommandSearch />)
     fireEvent.click(screen.getByText('Open settings'))
@@ -115,6 +123,35 @@ describe('CommandSearch actions', () => {
     rerender(<CommandSearch />)
     fireEvent.click(screen.getByText('Download PDF'))
     await waitFor(() => expect(exportCurrentProjectPdf).toHaveBeenCalledOnce())
+    expect(useUIStore.getState().commandSearchOpen).toBe(false)
+  })
+
+  it('jumps to a content match and skips hidden project files', () => {
+    useProjectStore.setState({
+      projects: [{
+        id: 'p',
+        name: 'Notes',
+        files: [
+          { path: '/main.typ', content: 'hello needle\n', isBinary: false, lastModified: 1 },
+          { path: '/.typsmthng/template.json', content: 'needle', isBinary: false, lastModified: 1 },
+        ],
+        mainFile: '/main.typ',
+        createdAt: 1,
+        updatedAt: 1,
+      }],
+      currentProjectId: 'p',
+      currentFilePath: '/other.typ',
+    })
+    useEditorStore.setState({ editorJump: null, source: '' })
+    render(<CommandSearch />)
+
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'needle' } })
+    expect(screen.getByText('/main.typ:1:7 hello needle')).toBeInTheDocument()
+    expect(screen.queryByText(/template.json/)).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByText('/main.typ:1:7 hello needle'))
+    expect(useProjectStore.getState().currentFilePath).toBe('/main.typ')
+    expect(useEditorStore.getState().editorJump).toEqual({ path: '/main.typ', line: 1, column: 7 })
     expect(useUIStore.getState().commandSearchOpen).toBe(false)
   })
 })

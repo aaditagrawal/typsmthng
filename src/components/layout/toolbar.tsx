@@ -1,7 +1,7 @@
+import * as stylex from '@stylexjs/stylex'
 import { useRef, useState } from 'react'
 import { Sun, Moon, Monitor, Download, FolderInput, FolderOutput, Loader2, Settings, PanelLeft, PanelLeftClose } from 'lucide-react'
 import { useUIStore } from '@/stores/ui-store'
-import { useEditorStore } from '@/stores/editor-store'
 import { useProjectStore } from '@/stores/project-store'
 import { useSettingsStore } from '@/stores/settings-store'
 import { exportProject, importProject } from '@/lib/project-io'
@@ -30,7 +30,8 @@ export function Toolbar() {
   const sidebarOpen = useProjectStore((s) => s.sidebarOpen)
   const setSidebarOpen = useProjectStore((s) => s.setSidebarOpen)
   const currentFilePath = useProjectStore((s) => s.currentFilePath)
-  const fileName = (currentFilePath && basename(currentFilePath)) || 'main.typ'
+  const fileName = currentFilePath ? basename(currentFilePath) : 'No file open'
+  const projectName = useProjectStore((s) => s.getCurrentProject()?.name)
   const importInputRef = useRef<HTMLInputElement>(null)
   const [importBusy, setImportBusy] = useState(false)
   const [exportBusy, setExportBusy] = useState(false)
@@ -57,35 +58,49 @@ export function Toolbar() {
   }
 
   return (
-    <header className="flex items-center h-10 shrink-0 select-none bg-(--bg-surface) border-b border-b-(color:--border-default)">
+    <header
+      {...stylex.props(styles.element1)}
+      style={{
+        background: 'var(--bg-surface)',
+        borderBottom: '1px solid var(--border-default)',
+      }}
+    >
       {/* Left section */}
-      <div className="flex items-center gap-1 px-3">
+      <div {...stylex.props(styles.element2)}>
         <button
-          onClick={() => {
-            const projectStore = useProjectStore.getState()
-            const currentPath = projectStore.currentFilePath
-            if (currentPath) {
-              projectStore.updateFileContent(currentPath, useEditorStore.getState().source)
-            }
-            projectStore.goHome()
-          }}
+          {...stylex.props(styles.element3)}
+          onClick={() => useProjectStore.getState().goHome()}
+          aria-label="Back to projects"
           title="Back to projects"
-          className="inline-flex items-center justify-center shrink-0 size-6 bg-(--accent) text-white font-mono font-bold fs-12 leading-none rounded-(--r) tracking-(--ls) border-none cursor-pointer"
-          style={{ '--r': '1px', '--ls': '-0.01em' }}
+          style={{
+            width: '24px',
+            height: '24px',
+            background: 'var(--accent)',
+            color: '#fff',
+            fontFamily: 'var(--font-mono)',
+            fontWeight: 700,
+            fontSize: '12px',
+            lineHeight: 1,
+            borderRadius: '1px',
+            letterSpacing: '-0.01em',
+            border: 'none',
+            cursor: 'pointer',
+          }}
         >
           t.
         </button>
-        <div className="w-1" />
+        <div style={{ width: '4px' }} />
         <button
           className="toolbar-button"
-          title={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
+          aria-expanded={sidebarOpen}
+          title={sidebarOpen ? 'Hide sidebar (Ctrl+\\)' : 'Show sidebar (Ctrl+\\)'}
           onClick={() => setSidebarOpen(!sidebarOpen)}
         >
           {sidebarOpen ? <PanelLeftClose size={16} /> : <PanelLeft size={16} />}
         </button>
         <button
           className="toolbar-button"
-          title="Settings"
+          title="Settings (Ctrl+,)"
           onClick={() => useSettingsStore.getState().setSettingsOpen(true)}
         >
           <Settings size={16} />
@@ -94,19 +109,33 @@ export function Toolbar() {
       </div>
 
       {/* Center -- file tab */}
-      <div className="flex-1 flex justify-center">
-        <div className="flex items-center py-1 px-3 bg-(--bg-elevated) border border-(color:--border-strong) rounded-xs text-(--text-primary) font-mono fs-12 tracking-wider uppercase">
-          {fileName}
+      <div {...stylex.props(styles.element4)}>
+        <div
+          {...stylex.props(styles.element5)}
+          title={[projectName, currentFilePath].filter(Boolean).join(' — ')}
+          style={{
+            padding: '4px 12px',
+            background: 'var(--bg-elevated)',
+            border: '1px solid var(--border-strong)',
+            borderRadius: '2px',
+            color: 'var(--text-primary)',
+            fontFamily: 'var(--font-mono)',
+            fontSize: '12px',
+            letterSpacing: '0.05em',
+            textTransform: 'uppercase' as const,
+          }}
+        >
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{fileName}</span>
         </div>
       </div>
 
       {/* Right section */}
-      <div className="flex items-center gap-1 pl-3 pr-5">
+      <div {...stylex.props(styles.element6)}>
         <input
           ref={importInputRef}
           type="file"
           accept=".zip"
-          className="hidden"
+          {...stylex.props(styles.element7)}
           onChange={async (e) => {
             const file = e.target.files?.[0]
             if (!file || importBusy) return
@@ -141,7 +170,7 @@ export function Toolbar() {
           disabled={importBusy}
           onClick={() => importInputRef.current?.click()}
         >
-          {importBusy ? <Loader2 size={16} className="animate-spin" /> : <FolderInput size={16} />}
+          {importBusy ? <Loader2 size={16} {...stylex.props(styles.element8)} /> : <FolderInput size={16} />}
         </button>
         <button
           className="toolbar-button"
@@ -149,17 +178,81 @@ export function Toolbar() {
           disabled={exportBusy}
           onClick={() => { void handleExport() }}
         >
-          {exportBusy ? <Loader2 size={16} className="animate-spin" /> : <FolderOutput size={16} />}
+          {exportBusy ? <Loader2 size={16} {...stylex.props(styles.element9)} /> : <FolderOutput size={16} />}
         </button>
         <button
-          className="toolbar-button mr-2"
+          className="toolbar-button"
+          style={{ marginRight: '8px' }}
           title="Download PDF"
-          disabled={pdfBusy}
+          disabled={pdfBusy || !currentFilePath}
           onClick={() => { void handlePdfExport() }}
         >
-          {pdfBusy ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
+          {pdfBusy ? <Loader2 size={16} {...stylex.props(styles.element10)} /> : <Download size={16} />}
         </button>
       </div>
     </header>
   )
 }
+
+const spin = stylex.keyframes({ to: { transform: 'rotate(360deg)' } })
+const styles = stylex.create({
+  "element1": {
+    "display": "flex",
+    "height": "calc(var(--spacing) * 10)",
+    "flexShrink": 0,
+    "alignItems": "center",
+    "userSelect": "none"
+  },
+  "element2": {
+    "display": "flex",
+    "alignItems": "center",
+    "gap": "calc(var(--spacing) * 1)",
+    "paddingInline": "calc(var(--spacing) * 3)"
+  },
+  "element3": {
+    "display": "inline-flex",
+    "flexShrink": 0,
+    "alignItems": "center",
+    "justifyContent": "center"
+  },
+  "element4": {
+    "minWidth": 0,
+    "overflow": "hidden",
+    "display": "flex",
+    "flex": "1",
+    "justifyContent": "center"
+  },
+  "element5": {
+    "minWidth": 0,
+    "display": "flex",
+    "alignItems": "center"
+  },
+  "element6": {
+    "display": "flex",
+    "alignItems": "center",
+    "gap": "calc(var(--spacing) * 1)",
+    "paddingRight": "calc(var(--spacing) * 5)",
+    "paddingLeft": "calc(var(--spacing) * 3)"
+  },
+  "element7": {
+    "display": "none"
+  },
+  "element8": {
+    "animationName": spin,
+    "animationDuration": "var(--motion-spinner-duration)",
+    "animationTimingFunction": "linear",
+    "animationIterationCount": "infinite"
+  },
+  "element9": {
+    "animationName": spin,
+    "animationDuration": "var(--motion-spinner-duration)",
+    "animationTimingFunction": "linear",
+    "animationIterationCount": "infinite"
+  },
+  "element10": {
+    "animationName": spin,
+    "animationDuration": "var(--motion-spinner-duration)",
+    "animationTimingFunction": "linear",
+    "animationIterationCount": "infinite"
+  }
+})

@@ -64,21 +64,58 @@ export function ImagePreviewModal() {
       aria-modal="true"
       aria-label={`Image preview: ${filename}`}
       tabIndex={-1}
-      className="fixed inset-0 z-100 bg-black/85 flex flex-col items-center justify-center"
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 100,
+        background: 'rgba(0, 0, 0, 0.85)',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
       onClick={close}
     >
       {/* Header -- always light-on-dark: the backdrop is dark in both themes */}
       <div
-        className="absolute top-0 left-0 right-0 flex items-center justify-between px-4 py-3"
+        style={{
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          right: 0,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          padding: '12px 16px',
+        }}
         onClick={(e) => e.stopPropagation()}
       >
-        <span className="font-mono fs-12 uppercase tracking-wider text-white">
+        <span
+          style={{
+            fontFamily: 'var(--font-mono)',
+            fontSize: '12px',
+            textTransform: 'uppercase',
+            letterSpacing: '0.05em',
+            color: '#fff',
+          }}
+        >
           {filename}
         </span>
         <button
           onClick={close}
           aria-label="Close image preview"
-          className="size-7 flex items-center justify-center border border-white/25 rounded-xs bg-transparent text-white/70 cursor-pointer"
+          style={{
+            width: '28px',
+            height: '28px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            border: '1px solid rgba(255, 255, 255, 0.25)',
+            borderRadius: '2px',
+            background: 'transparent',
+            color: 'rgba(255, 255, 255, 0.7)',
+            cursor: 'pointer',
+          }}
           onMouseEnter={(e) => {
             e.currentTarget.style.color = '#fff'
             e.currentTarget.style.background = 'rgba(255, 255, 255, 0.12)'
@@ -99,11 +136,22 @@ export function ImagePreviewModal() {
           src={imgSrc ?? undefined}
           alt={filename}
           onClick={(e) => e.stopPropagation()}
-          className="max-w-(--img-w) max-h-(--img-h) object-contain rounded-none"
-          style={{ '--img-w': '80vw', '--img-h': '80vh' }}
+          style={{
+            maxWidth: '80vw',
+            maxHeight: '80vh',
+            objectFit: 'contain',
+            borderRadius: 0,
+          }}
         />
       ) : (
-        <div className="font-mono fs-12 text-white/70 uppercase">
+        <div
+          style={{
+            fontFamily: 'var(--font-mono)',
+            fontSize: '12px',
+            color: 'rgba(255, 255, 255, 0.7)',
+            textTransform: 'uppercase',
+          }}
+        >
           UNABLE TO PREVIEW
         </div>
       )}

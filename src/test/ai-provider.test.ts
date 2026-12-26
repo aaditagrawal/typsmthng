@@ -277,11 +277,76 @@ describe('streamCompletion — stall watchdog', () => {
         signal: new AbortController().signal,
         onDelta: () => {},
       })
-      const assertion = expect(promise).rejects.toThrow(/stalled/)
+      const assertion = expect(promise).rejects.toThrow(/stalled .*90s/)
       await vi.advanceTimersByTimeAsync(120_000)
       await assertion
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('AI request safeguards', () => {
+  function stream(config: Partial<AiConfig> = {}, signal = new AbortController().signal) {
+    return streamCompletion({ config: makeConfig(config), system: 'sys', userPrompt: 'input', signal, onDelta: vi.fn() })
+  }
+
+  it.each(['', '/v1', 'http://remote.example', 'https://user:pw@example.com', 'https://example.com/?key=broken',
+    'https://example.com/#model', 'file:///tmp'])('rejects %j without a network request', async (baseUrl) => {
+    const send = vi.fn()
+    vi.stubGlobal('fetch', send)
+    await expect(stream({ baseUrl })).rejects.toThrow('HTTPS')
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('omits credentials, referrer and empty keys and prevents following redirects', async () => {
+    const send = vi.fn(async () => sseResponse(['data: [DONE]\n\n']))
+    vi.stubGlobal('fetch', send)
+    await stream({ apiKey: '', baseUrl: 'http://127.0.0.1:11434/v1' })
+    expect(send).toHaveBeenCalledWith('http://127.0.0.1:11434/v1/chat/completions', expect.objectContaining({
+      headers: { 'content-type': 'application/json' }, credentials: 'omit', redirect: 'error',
+      referrerPolicy: 'no-referrer', cache: 'no-store',
+    }))
+  })
+
+  it('does not send if already cancelled', async () => {
+    const send = vi.fn()
+    vi.stubGlobal('fetch', send)
+    const request = new AbortController()
+    request.abort()
+    await expect(stream({}, request.signal)).rejects.toMatchObject({ name: 'AbortError' })
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('reports a 30 second connection timeout before receiving headers', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.stubGlobal('fetch', vi.fn((_url, init: RequestInit) => new Promise((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(init.signal?.reason))
+      })))
+      const check = expect(stream()).rejects.toThrow('Connection timed out after 30s')
+      await vi.advanceTimersByTimeAsync(30_000)
+      await check
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('redacts echoed keys in both HTTP and stream errors', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('Invalid test-key', { status: 401 })))
+    await expect(stream()).rejects.toThrow('Invalid [redacted]')
+    vi.stubGlobal('fetch', vi.fn(async () => sseResponse(['data: {"error":{"message":"Unknown test-key"}}\n\n'])))
+    await expect(stream()).rejects.toThrow('Unknown [redacted]')
+  })
+
+  it.each([
+    ['', 'closed before'],
+    ['data: broken\n\n', 'invalid stream data'],
+    ['data: {"choices":[{"finish_reason":"length"}]}\n\n', 'cut the response short'],
+  ])('prevents partial edits after stream end %j', async (ending, message) => {
+    vi.stubGlobal('fetch', vi.fn(async () => sseResponse([
+      'data: {"choices":[{"delta":{"content":"unfinished"}}]}\n\n', ending,
+    ])))
+    await expect(stream()).rejects.toThrow(message)
   })
 })

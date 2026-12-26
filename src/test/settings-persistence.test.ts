@@ -80,6 +80,7 @@ describe('settings persistence', () => {
       compileDelay: 100,
       lineWrapping: true,
       lineNumbers: true,
+      centeredScrolling: false,
       theme: 'dark',
       vimMode: false,
       pageSize: 'auto',

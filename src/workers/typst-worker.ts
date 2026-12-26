@@ -1,26 +1,26 @@
-import { expose } from 'comlink'
+/// <reference lib="webworker" />
+
+import { exposeCompilerWorker } from '@/lib/compiler-rpc'
 import {
   compileToPdfBackend,
-  compileTypstBackend,
+  compileTypstIncrementalBackend,
   configureCompilerBackend,
   ensurePackagesForCompileBackend,
   initCompilerBackend,
-  isCompilerReadyBackend,
-  resolveSourceLocBackend,
   resolveSourceLocBatchBackend,
 } from '@/lib/compiler-backend'
+
+declare const self: DedicatedWorkerGlobalScope
 
 const api = {
   initCompiler: async (options?: { fontData?: Uint8Array[] }) => {
     configureCompilerBackend({ fontData: options?.fontData ?? [] })
     await initCompilerBackend()
   },
-  compileTypst: compileTypstBackend,
-  resolveSourceLoc: resolveSourceLocBackend,
+  compileTypstIncremental: compileTypstIncrementalBackend,
   resolveSourceLocBatch: resolveSourceLocBatchBackend,
   compileToPdf: compileToPdfBackend,
   ensurePackagesForCompile: ensurePackagesForCompileBackend,
-  isCompilerReady: isCompilerReadyBackend,
 }
 
-expose(api)
+exposeCompilerWorker(api, self)

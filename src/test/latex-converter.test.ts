@@ -171,7 +171,7 @@ A & B \\
 \end{document}`)
 
     expect(result.typst).toContain('#figure(')
-    expect(result.typst).toContain('#table(')
+    expect(result.typst).toMatch(/#figure\(\s*table\(/)
     expect(result.typst).toContain('caption: [Results]')
     expect(result.typst).toContain('<tab:results>')
   })
@@ -468,5 +468,98 @@ Centered text.
 \end{document}`)
 
     expect(result.typst).toContain('#align(center)')
+  })
+})
+
+describe('math escapes and scripts (regression: infinite recursion)', () => {
+  it('converts sub/superscripts and frac in display math without overflowing', async () => {
+    const result = await convertLatexToTypst(
+      '\\begin{document}\\begin{equation}\\int_0^1 x^2 dx = \\frac{1}{3}\\end{equation}\\end{document}',
+    )
+    expect(result.typst).toContain('integral_(0)^(1)')
+    expect(result.typst).toContain('frac(1, 3)')
+  })
+
+  it('emits escaped special characters in math directly', async () => {
+    const result = await convertLatexToTypst(
+      '\\begin{document}$100\\% \\_ \\$ \\# a\\,b$\\end{document}',
+    )
+    expect(result.typst).toContain('100%')
+    expect(result.typst).toContain('\\_')
+    expect(result.typst).toContain('\\$')
+    expect(result.typst).toContain('\\#')
+  })
+
+  it('converts align rows with alignment markers and line breaks', async () => {
+    const result = await convertLatexToTypst(
+      '\\begin{document}\\begin{align}a &= b \\\\ c &= d\\end{align}\\end{document}',
+    )
+    expect(result.typst).toContain('&= b')
+    expect(result.typst).toMatch(/\\\s*\n\s*c/)
+  })
+})
+
+describe('math identifier splitting', () => {
+  it('splits multi-letter runs in math so Typst reads adjacent variables', async () => {
+    const result = await convertLatexToTypst(
+      '\\begin{document}$E = mc^2$ and $\\int x\\,dx$\\end{document}',
+    )
+    expect(result.typst).toContain('m c^(2)')
+    expect(result.typst).toContain('d x')
+    expect(result.typst).not.toMatch(/[^a-z]mc[^a-z]/)
+  })
+
+  it('leaves prose text runs outside math untouched', async () => {
+    const result = await convertLatexToTypst(
+      '\\begin{document}Plain words stay intact.\\end{document}',
+    )
+    expect(result.typst).toContain('Plain words stay intact.')
+  })
+})
+
+describe('table environment output', () => {
+  it('wraps tabular in a compilable figure without a nested # prefix', async () => {
+    const result = await convertLatexToTypst(
+      '\\begin{document}\\begin{table}\\begin{tabular}{|l|c|}\\hline A & B \\\\ C & D \\\\ \\hline\\end{tabular}\\caption{Data}\\label{tab:x}\\end{table}\\end{document}',
+    )
+    expect(result.typst).toContain('#figure(')
+    expect(result.typst).toMatch(/#figure\(\s*table\(/)
+    expect(result.typst).not.toMatch(/#figure\(\s*#table\(/)
+    expect(result.typst).toContain('columns: 2,')
+    expect(result.typst).toContain('<tab:x>')
+  })
+
+  it('counts only column specifiers in the colspec', async () => {
+    const result = await convertLatexToTypst(
+      '\\begin{document}\\begin{tabular}{|l|p{3cm}|r|}A & B & C\\end{tabular}\\end{document}',
+    )
+    expect(result.typst).toContain('columns: 3,')
+  })
+})
+
+describe('references and manual bibliography', () => {
+  it('numbers headings so section references resolve', async () => {
+    const result = await convertLatexToTypst(
+      '\\begin{document}\\section{Intro}\\label{sec:i}See \\ref{sec:i}.\\end{document}',
+    )
+    expect(result.typst).toContain('#set heading(numbering: "1.1")')
+    expect(result.typst).toContain('@sec:i')
+  })
+
+  it('converts thebibliography to labeled blocks and cites to links', async () => {
+    const result = await convertLatexToTypst(
+      '\\begin{document}Citing \\cite{knuth}.\\begin{thebibliography}{9}\\bibitem{knuth} Donald Knuth. The TeXbook. 1984.\\end{thebibliography}\\end{document}',
+    )
+    expect(result.typst).toContain('#link(label("knuth"))')
+    expect(result.typst).toContain('#block[\\[knuth\\] Donald Knuth. The TeXbook. 1984.] <knuth>')
+    expect(result.typst).toContain('#heading(numbering: none)[Bibliography]')
+  })
+
+  it('keeps @key cites when no manual bibliography exists', async () => {
+    const result = await convertLatexToTypst(
+      '\\begin{document}Citing \\cite{doe2020}.\\end{document}',
+    )
+    expect(result.typst).toContain('@doe2020')
+    expect(result.typst).not.toContain('#link(label(')
   })
 })
